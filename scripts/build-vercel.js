@@ -51,6 +51,12 @@ export function vercelConfig(origin) {
     installCommand: '',
     buildCommand: '',
     outputDirectory: 'public',
+    // Disable the Vercel preview feedback toolbar, which injects a
+    // vercel.live script into index.html that the strict CSP blocks. Per
+    // https://vercel.com/docs/vercel-toolbar/managing-toolbar; non-secret,
+    // deployment-only (legacy `env` and `build.env` are both still accepted).
+    env: { VERCEL_PREVIEW_FEEDBACK_ENABLED: '0' },
+    build: { env: { VERCEL_PREVIEW_FEEDBACK_ENABLED: '0' } },
     cleanUrls: false,
     trailingSlash: false,
     rewrites: [{ source: '/api/:path*', destination: `${origin}/api/:path*` }],

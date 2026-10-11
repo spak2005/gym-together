@@ -29,6 +29,10 @@ test('vercel.json proxies /api without caching and serves the shell with the ser
   assert.equal(get(shell, 'Cache-Control'), 'no-cache');
   assert.ok(!new RegExp(`^${'/((?!api/).*)'}$`).test('/api/me'), 'shell rule does not touch /api');
   assert.equal(c.framework, null);
+  // Preview feedback toolbar off (its injected vercel.live script would be blocked by the CSP).
+  assert.deepEqual(c.env, { VERCEL_PREVIEW_FEEDBACK_ENABLED: '0' });
+  assert.deepEqual(c.build, { env: { VERCEL_PREVIEW_FEEDBACK_ENABLED: '0' } });
+  assert.ok(!/vercel\.live/.test(CSP), 'CSP is not weakened for the toolbar');
   assert.equal(c.outputDirectory, 'public');
 });
 
@@ -38,6 +42,10 @@ test('build writes a bundle with the public shell only, and no runtime secrets',
   const out = path.resolve('dist/vercel');
   const cfg = JSON.parse(fs.readFileSync(path.join(out, 'vercel.json'), 'utf8'));
   assert.equal(cfg.rewrites[0].destination, 'https://backend.example.com/api/:path*');
+  assert.equal(cfg.env.VERCEL_PREVIEW_FEEDBACK_ENABLED, '0');
+  assert.equal(cfg.build.env.VERCEL_PREVIEW_FEEDBACK_ENABLED, '0');
+  const envValues = JSON.stringify([cfg.env, cfg.build.env]);
+  assert.ok(!/key|secret|token|password/i.test(envValues), 'only the non-secret toolbar flag is in env');
   for (const f of ['index.html', 'sw.js', 'manifest.webmanifest', 'app.css', 'js/app.js', 'icons/icon-192.png']) {
     assert.ok(fs.existsSync(path.join(out, 'public', f)), f);
   }
