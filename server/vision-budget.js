@@ -48,6 +48,12 @@ export function createBudget(db, { dailyUsd, perUserDaily, reserveMicro, prices,
     unknown(id) {
       db.prepare("UPDATE vision_spend SET status = 'unknown', updated_at = ? WHERE id = ? AND status = 'reserved'").run(clock(), id);
     },
+    // Estimates this person may still start today (persisted, so it survives restarts).
+    leftFor(userId) {
+      const day = utcDay(clock());
+      const mine = db.prepare("SELECT COUNT(*) AS n FROM vision_spend WHERE day = ? AND user_id = ? AND status != 'released'").get(day, userId).n;
+      return Math.max(0, perUserDaily - mine);
+    },
     today() {
       const day = utcDay(clock());
       return db.prepare(`SELECT COUNT(*) AS requests, COALESCE(SUM(${counted}), 0) AS micro FROM vision_spend WHERE day = ? AND status != 'released'`).get(day);

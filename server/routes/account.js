@@ -116,7 +116,9 @@ export function register(router, ctx) {
       profile: profileView(profile),
       today,
       target: profile ? targetView(targetFor(db, user, today)) : null,
-      vision: ctx.vision.status(),
+      vision: ctx.vision.budget
+        ? { ...ctx.vision.status(), estimatesLeftToday: ctx.vision.budget.leftFor(user) }
+        : ctx.vision.status(),
     };
   });
 
