@@ -126,10 +126,19 @@ test('a new link shares nothing; each switch is enforced server-side and indepen
     assert.equal(d.target, undefined);
     assert.equal(d.status, undefined);
     assert.equal(d.meals, undefined);
-    const raw = JSON.stringify((await b.get('/api/buddies')).body) + JSON.stringify(await view());
-    for (const leak of ['1870', '2070', '133', 'kcalLow', 'kcalHigh', 'status', '77.7', 'weight', 'Synthetic lentils']) {
-      assert.ok(!raw.includes(leak), `leaked ${leak}`);
-    }
+    // Structural leak check over every key and value. (A substring search of the
+    // raw JSON was flaky: millisecond timestamps such as asOf can contain "133".)
+    const keys = [];
+    const values = [];
+    const walk = (v) => {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { keys.push(k); walk(x); }
+      else values.push(v);
+    };
+    walk([(await b.get('/api/buddies')).body, await view()]);
+    for (const k of ['kcalLow', 'kcalHigh', 'status', 'target', 'weight', 'weightKg']) assert.ok(!keys.includes(k), `leaked key ${k}`);
+    for (const n of [1870, 2070, 133, 77.7]) assert.ok(!values.includes(n), `leaked value ${n}`);
+    assert.ok(!values.some((x) => typeof x === 'string' && /Synthetic lentils/.test(x)), 'leaked meal name');
 
     // Targets only.
     await a.put(`/api/buddies/${linkId}/sharing`, { progress: false, targets: true, meals: false });
