@@ -31,7 +31,7 @@ export const ESTIMATE_SCHEMA = {
     kcal: { type: 'integer', minimum: 0, maximum: 5000 },
     kcal_high: { type: 'integer', minimum: 0, maximum: 6000 },
     protein_g: { type: 'integer', minimum: 0, maximum: 300 },
-    assumptions: { type: 'array', items: { type: 'string', maxLength: 120 }, maxItems: 4 },
+    assumptions: { type: 'array', items: { type: 'string', maxLength: 160 }, maxItems: 4 },
   },
   required: ['visible', 'is_food', 'name', 'serving', 'kcal_low', 'kcal', 'kcal_high', 'protein_g', 'assumptions'],
 };
@@ -140,6 +140,13 @@ function contextText(ctx = {}) {
 
 const str = (v, max) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
+// Schema length caps can cut generation mid-word; end such text cleanly.
+function tidy(s, cap) {
+  if (s.length < cap - 2 || /[.!?)]$/.test(s)) return s;
+  const cut = s.slice(0, s.lastIndexOf(' ') > 0 ? s.lastIndexOf(' ') : s.length).replace(/[\s,;:'"(-]+$/, '');
+  return `${cut}\u2026`;
+}
+
 // Re-validates provider output even when the provider claims schema support.
 export function validateEstimate(raw) {
   if (!raw || typeof raw !== 'object' || typeof raw.is_food !== 'boolean') {
@@ -159,7 +166,7 @@ export function validateEstimate(raw) {
   const [kcal, low, high, protein] = nums;
   const plausible = kcal <= 5000 && protein <= 300 && low <= kcal && kcal <= high && high <= 6000 && protein * 4 <= kcal * 1.05 + 20;
   if (!plausible) throw new VisionError('nonsense', 'The estimate didn’t add up, so it was discarded. Enter the numbers yourself.');
-  const assumptions = Array.isArray(raw.assumptions) ? raw.assumptions.map((a) => str(a, 160)).filter(Boolean).slice(0, 5) : [];
+  const assumptions = Array.isArray(raw.assumptions) ? raw.assumptions.map((a) => tidy(str(a, 160), 160)).filter(Boolean).slice(0, 5) : [];
   return {
     status: 'ok',
     name: str(raw.name, 80) || 'Meal',
@@ -169,6 +176,6 @@ export function validateEstimate(raw) {
     kcalHigh: Math.round(high),
     proteinG: Math.round(protein),
     assumptions,
-    seen: str(raw.visible, 200),
+    seen: tidy(str(raw.visible, 200), 200),
   };
 }

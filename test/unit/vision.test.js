@@ -91,3 +91,11 @@ test('requests run one at a time; excess requests are refused as busy; outages p
   now += 61_000;
   assert.equal(down.status().available, true);
 });
+
+test('text cut off by the schema length cap ends cleanly', () => {
+  const long = 'The photo does not show any other food, such as a plate, bowl, or sauce, so the serving size is estimated based on the visible amount of the '.padEnd(160, 'x').slice(0, 158) + " '";
+  const r = validateEstimate({ ...food, assumptions: [long, 'Short and complete.'] });
+  assert.ok(r.assumptions[0].endsWith('\u2026'));
+  assert.ok(!/['"]\u2026$/.test(r.assumptions[0]));
+  assert.equal(r.assumptions[1], 'Short and complete.');
+});

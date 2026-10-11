@@ -31,7 +31,7 @@ const visionEnv = LIVE ? {
   GT_VISION_PROVIDER: 'openai-compatible', GT_VISION_BASE_URL: 'http://127.0.0.1:3018/v1', GT_VISION_MODEL: 'gym-local-vision',
   GT_VISION_API_KEY_FILE: 'runtime/vision/api-key', GT_VISION_TIMEOUT_MS: '180000', GT_VISION_TYPICAL_SECONDS: '40', GT_VISION_LABEL: 'on-server Qwen3-VL 2B',
 } : {};
-const srv = await startServer({ env: { GT_TRUST_PROXY: '0', ...visionEnv }, startBackground: true });
+let srv = await startServer({ env: { GT_TRUST_PROXY: '0', ...visionEnv }, startBackground: true });
 const base = srv.origin;
 const browser = await chromium.launch();
 const externalRequests = [];
@@ -361,6 +361,42 @@ try {
     await B.page.getByRole('switch', { name: 'Daily totals & milestones' }).click();
     await A.page.goto(base + '/#/today');
     await A.page.getByText('Not sharing anything with you yet').waitFor({ timeout: 15000 });
+  });
+
+  await check('Server restart: the open phone keeps its session and sees the same data', async () => {
+    const { dir, port } = srv;
+    await srv.close({ keep: true });
+    srv = await startServer({ dir, port, env: { GT_TRUST_PROXY: '0', ...visionEnv }, startBackground: true });
+    await A.page.goto(base + '/#/today');
+    await A.page.reload();
+    await A.page.getByText('Synthetic rice bowl').waitFor();
+    const big = await A.page.locator('.big').first().innerText();
+    await B.page.goto(base + '/#/today');
+    await B.page.getByRole('button', { name: 'Photograph food' }).waitFor();
+    return `same port ${port}, A total ${big.replace(/\s+/g, ' ')} after restart, B still signed in`;
+  });
+
+  await check('Enable notifications never claims success it did not get', async () => {
+    const p = A.page;
+    await A.ctx.grantPermissions(['notifications'], { origin: base });
+    await p.goto(base + '/#/settings/notifications');
+    await p.getByRole('heading', { name: 'Notifications' }).waitFor();
+    await p.waitForTimeout(500);
+    const section = p.locator('#notifications');
+    const enable = p.getByRole('button', { name: 'Enable notifications' });
+    let detail;
+    if (await enable.count()) {
+      await enable.click();
+      await p.waitForFunction(() => document.getElementById('toast').classList.contains('show'), null, { timeout: 15000 });
+      detail = `clicked Enable → "${await p.locator('#toast').innerText()}"`;
+    } else {
+      detail = `no Enable button; guidance shown: "${(await section.innerText()).split('\n').slice(1, 3).join(' ')}"`;
+    }
+    assert.equal(await p.getByText('On for this device.').count(), 0, 'must not claim notifications are on');
+    const rows = await p.evaluate(async () => (await fetch('/api/notifications')).json());
+    assert.equal(rows.devices, 0);
+    await shot(p, '390-settings-notifications');
+    return `headless Chromium: ${detail}; no subscription stored`;
   });
 
   await check('Service worker caches only the public shell (no /api/ or photos)', async () => {
