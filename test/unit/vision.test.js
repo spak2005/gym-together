@@ -60,15 +60,18 @@ test('unrecognised food or guessed grams: flagged as the model’s guess with a 
   assert.ok(e.assumptions.some((a) => /Oil, butter or sauce/.test(a)));
 });
 
-test('one stated amount copied onto every part of a dish is counted once, as the main item', () => {
-  const e = validateEstimate({ ...food, items: [
-    item({ name: 'breaded chicken breast', match: 'chicken_breast', grams: 150, kcal_per_100g: 120, protein_per_100g: 13 }),
-    item({ name: 'zucchini', match: 'zucchini', grams: 150, kcal_per_100g: 20, protein_per_100g: 1 }),
-  ] }, { portion: 'one breaded chicken breast, about 150 g, and some zucchini' });
-  assert.equal(e.items.length, 1);
-  assert.deepEqual([e.items[0].grams, e.items[0].basis], [150, 'fdc:171477']);
-  assert.equal(e.kcal, Math.round(150 * 1.65));
-  assert.ok(e.assumptions.some((a) => /applied once, to breaded chicken breast; zucchini was not added on top/.test(a)));
+// Exact raw outputs observed in the round-3 live recheck (coordinator rejection).
+const PORTION_CZ = { portion: 'one breaded chicken breast, about 150 g, and a few slices of zucchini' };
+
+test('regression: one weight copied onto chicken AND zucchini asks per component (no merge, no average, no "whole dish")', () => {
+  const run2 = validateEstimate({ ...food, added_fat_or_sauce_likely: true, items: [
+    item({ name: 'breaded chicken breast', match: 'other', count: 1, grams: 150, kcal_per_100g: 240, protein_per_100g: 25 }),
+    item({ name: 'zucchini', match: 'zucchini', count: 2, grams: 150, kcal_per_100g: 18, protein_per_100g: 2 }),
+  ] }, PORTION_CZ);
+  assert.equal(run2.status, 'needs_clarification');
+  assert.match(run2.question, /You gave 150 g once, but the estimate lists breaded chicken breast and zucchini\. How much of each/);
+  assert.equal(run2.kcal, undefined, 'no 179/194 kcal averaged number');
+  assert.equal(run2.proteinG, undefined);
   // The same weight typed twice is two real amounts, not a copy.
   const two = validateEstimate({ ...food, items: [
     item({ name: 'white rice', match: 'white_rice', grams: 150 }),
@@ -76,6 +79,22 @@ test('one stated amount copied onto every part of a dish is counted once, as the
   ] }, { portion: '150 g rice and 150 g chicken breast' });
   assert.equal(two.items.length, 2);
   assert.equal(two.kcal, Math.round(150 * 1.3 + 150 * 1.65));
+  assert.equal(two.proteinG, Math.round((150 * 2.69 + 150 * 31.02) / 100)); // USDA protein, not the model's
+});
+
+test('regression: breaded chicken never borrows the plain roasted-breast reference', () => {
+  const run1 = validateEstimate({ ...food, added_fat_or_sauce_likely: true, items: [
+    item({ name: 'breaded chicken breast', match: 'chicken_breast', count: 1, grams: 150, kcal_per_100g: 250, protein_per_100g: 30 }),
+    item({ name: 'zucchini', match: 'zucchini', count: 0, grams: 100, grams_from_person: false, kcal_per_100g: 20, protein_per_100g: 1 }),
+  ] }, PORTION_CZ);
+  assert.equal(run1.status, 'needs_clarification');
+  assert.match(run1.question, /cover chicken breast, roasted, no skin, not breaded chicken breast \(breaded adds coating or fat/);
+  assert.equal(run1.kcal, undefined, 'no 248/263 kcal from the plain breast');
+  // Other prepared variants too; matching preparations still work.
+  assert.equal(validateEstimate({ ...food, items: [item({ name: 'fried chicken breast', match: 'chicken_breast', grams: 150 })] }, { portion: '150 g' }).status, 'needs_clarification');
+  assert.equal(validateEstimate({ ...food, items: [item({ name: 'fried rice', match: 'white_rice', grams: 200 })] }, { portion: '200 g' }).status, 'needs_clarification');
+  const egg = validateEstimate({ ...food, items: [item({ name: 'fried egg', match: 'fried_egg', count: 2, grams: 0 })] }, { portion: 'two fried eggs' });
+  assert.deepEqual([egg.status, egg.items[0].basis, egg.items[0].grams], ['ok', 'fdc:173423', 92]);
 });
 
 test('missing amounts ask for clarification; partial amounts are reported, not invented', () => {
@@ -184,7 +203,7 @@ test('a wrong reference pick by the model is ignored when the name does not fit'
   assert.equal(f.items[0].basis, 'model');
 });
 
-test('amount resolution: typed weight beats count; count works even when the model gave 0 g; lone weight fills a lone item', () => {
+test('amount resolution: typed weight beats count; count works even when the model gave 0 g; a lone weight fills a lone item, otherwise asks', () => {
   const both = validateEstimate({ ...food, items: [item({ name: 'apple', match: 'apple', count: 1, grams: 180 })] }, { portion: 'one medium apple, about 180 g' });
   assert.deepEqual([both.items[0].grams, both.items[0].gramsFrom], [180, 'you']);
   const countOnly = validateEstimate({ ...food, items: [item({ count: 1, grams: 0 })] }, { portion: 'one banana' });
@@ -195,8 +214,13 @@ test('amount resolution: typed weight beats count; count works even when the mod
     item({ name: 'spaghetti_meat_sauce', match: 'spaghetti_meat_sauce', grams: 0, grams_from_person: false }),
     item({ name: 'cheese_pizza', match: 'cheese_pizza', grams: 0, grams_from_person: false }),
   ] }, { portion: 'the whole plate, about 350 g' });
-  assert.deepEqual([plate.status, plate.items.length, plate.items[0].grams, plate.items[0].basis], ['ok', 1, 350, 'fdc:172089']);
-  assert.ok(plate.assumptions.some((a) => /one amount for the whole plate.*cheese pizza/.test(a)));
+  assert.equal(plate.status, 'needs_clarification', 'listed side foods are asked about, not silently dropped');
+  assert.match(plate.question, /Is the 350 g all spaghetti meat sauce\? The estimate also lists cheese pizza/);
+  const placeholderOnly = validateEstimate({ ...food, items: [
+    item({ name: 'spaghetti_meat_sauce', match: 'spaghetti_meat_sauce', grams: 0, grams_from_person: false }),
+    item({ name: 'other', match: 'other', grams: 0, grams_from_person: false, kcal_per_100g: 0, protein_per_100g: 0 }),
+  ] }, { portion: 'the whole plate, about 350 g' });
+  assert.deepEqual([placeholderOnly.status, placeholderOnly.items[0].grams, placeholderOnly.items[0].basis], ['ok', 350, 'fdc:172089']);
   const vague = validateEstimate({ ...food, items: [item({ name: 'rice', match: 'white_rice', count: 0, grams: 0 })] }, { portion: 'the whole bowl' });
   assert.equal(vague.status, 'needs_clarification');
 });

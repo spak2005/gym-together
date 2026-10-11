@@ -59,7 +59,8 @@ export function loadConfig(env = process.env, overrides = {}) {
       timeoutMs: int(env.GT_VISION_TIMEOUT_MS, 45000),
       label: env.GT_VISION_LABEL || '',
       typicalSeconds: int(env.GT_VISION_TYPICAL_SECONDS, 0),
-      debugRaw: env.GT_VISION_DEBUG_RAW === '1',
+      // Raw model output is for local evaluation only and never in production.
+      debugRaw: env.GT_VISION_DEBUG_RAW === '1' && env.NODE_ENV !== 'production',
     },
     trustProxy: env.GT_TRUST_PROXY === '1',
     ...overrides,

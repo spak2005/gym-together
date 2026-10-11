@@ -69,3 +69,20 @@ export function findFood(match, name) {
   }
   return byName.get(normalize(name)) || null;
 }
+
+// Preparation words that change energy a lot (coating, frying fat, sugar,
+// creamy or fatty sauces). If an item's name has one that the reference food
+// does not, the plain reference must not stand in for it.
+const PREPARED = new Set([
+  'breaded', 'battered', 'crumbed', 'coated', 'crusted', 'crispy', 'fried', 'deep', 'tempura', 'katsu',
+  'nugget', 'nuggets', 'stuffed', 'glazed', 'candied', 'honey', 'syrup', 'sugar', 'sugared', 'sweetened',
+  'chocolate', 'caramel', 'cream', 'creamy', 'buttered', 'butter', 'cheese', 'cheesy', 'gravy', 'sauce',
+  'curry', 'stew', 'fritter', 'fritters', 'pesto', 'parmesan', 'parmigiana', 'teriyaki', 'bbq', 'barbecue',
+  'mayo', 'mayonnaise', 'dressing', 'oil', 'oily',
+]);
+
+export function preparationConflict(food, name) {
+  const foodWords = new Set([food.key, food.label, ...food.names].flatMap((t) => normalize(String(t).replace(/_/g, ' ')).split(' ')));
+  const conflicts = normalize(String(name).replace(/_/g, ' ')).split(' ').filter((w) => PREPARED.has(w) && !foodWords.has(w));
+  return conflicts.length ? conflicts : null;
+}

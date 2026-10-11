@@ -67,6 +67,7 @@ function grade(est, ref, cs) {
   const used = new Set((est.items || []).filter((i) => i.basis.startsWith('fdc:')).map((i) => Number(i.basis.slice(4))));
   return {
     kcalRatio: Math.round(ratio * 100) / 100,
+    proteinRatio: ref.proteinG ? Math.round((est.proteinG / ref.proteinG) * 100) / 100 : null,
     refInsideRange: est.kcalLow <= ref.kcal && ref.kcal <= est.kcalHigh,
     within25pct: ref.bound === 'lower' ? est.kcal >= ref.kcal * 0.75 : Math.abs(ratio - 1) <= 0.25,
     referenceFoodsUsed: ref.sources.every((id) => used.has(id)),

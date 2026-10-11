@@ -143,7 +143,16 @@ export async function render({ root, params, app, isCurrent }) {
           h('p', null, h('strong', null, est.name), est.serving ? ` · ${est.serving}` : ''),
           h('p', { class: 'num' }, `About ${kcal(est.kcal)} kcal (could be ${kcal(est.kcalLow)}–${kcal(est.kcalHigh)}) · ${grams(est.proteinG)} g protein`),
           est.seen ? h('p', { class: 'small ink2' }, `It saw: ${est.seen}`) : null,
-          est.assumptions?.length ? h('ul', { class: 'plain' }, est.assumptions.map((a) => h('li', null, a))) : null,
+          est.items?.length
+            ? h('ul', { class: 'est-items' }, est.items.map((i) => h('li', null,
+              h('span', { class: 'grow' }, h('strong', null, i.name), ` \u00b7 ${i.grams} g `,
+                h('span', { class: 'muted' }, { you: '(your amount)', count: '(your count \u00d7 USDA portion)', description: '(your description, converted)', photo: '(guessed from photo)' }[i.gramsFrom] || '')),
+              h('span', { class: 'num' }, `${kcal(i.kcal)} kcal`),
+              h('span', { class: `tag${i.basis === 'model' ? ' guess' : ''}` }, i.basis === 'model' ? 'model guess' : `USDA #${i.basis.slice(4)}`))))
+            : null,
+          (est.items?.length ? est.notes : est.assumptions)?.length
+            ? h('ul', { class: 'plain' }, (est.items?.length ? est.notes : est.assumptions).map((a) => h('li', null, a)))
+            : null,
           h('p', { class: 'small muted' }, `Food identified by ${est.provider || 'the model'} (experimental); amounts come from what you typed where you gave them. Calories use USDA reference values for common foods, otherwise the model\u2019s own guess, which can be well off. The numbers are filled in below \u2014 change them to match what you actually ate.`))
         : null,
       est?.status === 'needs_clarification'

@@ -6,7 +6,8 @@ const config = loadConfig();
 const app = createApp(config, { accessLog: process.env.GT_ACCESS_LOG === '1' });
 const addr = await app.listen();
 console.log(`[gym-together] listening on http://${addr.address}:${addr.port} (public origin ${config.publicOrigin})`);
-console.log(`[gym-together] photo estimates: ${app.ctx.vision.status().available ? 'enabled' : 'disabled (manual entry only)'}`);
+console.log(`[gym-together] photo estimates: ${app.ctx.vision.status().available ? 'enabled (experimental)' : 'disabled (manual entry only)'}`);
+if (config.vision.debugRaw) console.warn('[gym-together] WARNING: GT_VISION_DEBUG_RAW is on — raw model output is stored with drafts. Evaluation use only.');
 
 let stopping = false;
 async function shutdown(signal) {

@@ -8,7 +8,7 @@
 // local server has a single slot.
 import fs from 'node:fs';
 import sharp from 'sharp';
-import { FOOD_KEYS, FOOD_SOURCE, findFood } from './foods.js';
+import { FOOD_KEYS, FOOD_SOURCE, findFood, preparationConflict } from './foods.js';
 
 export class VisionError extends Error {
   constructor(code, message) {
@@ -220,24 +220,31 @@ export function validateEstimate(raw, context = {}) {
   }
 
   const notes = [];
-  // One stated amount copied onto several parts of a dish would multiply it:
-  // count it once as the main (first) item, keeping that item's identity.
+  const label = (i) => i.name.replace(/_/g, ' ');
+  const placeholder = (i) => ['other', 'food', 'item', ''].includes(label(i).toLowerCase());
+  const ask = (question) => ({ status: 'needs_clarification', question, seen });
+
+  // The model sometimes copies one stated weight onto several parts ("one
+  // breaded chicken breast, about 150 g, and some zucchini" → 150 g each).
+  // Which part the weight belongs to is the person's call, so ask rather
+  // than merge, average or pretend it was a whole-plate weight.
   const stated = items.filter((i) => i.fromPerson && i.grams > 0);
   const typedTimes = (g) => weights.filter((w) => Math.abs(w - g) <= Math.max(2, w * 0.02)).length;
   if (stated.length > 1 && new Set(stated.map((i) => i.grams)).size === 1 && typedTimes(stated[0].grams) < stated.length) {
-    const main = stated[0];
-    const parts = stated.slice(1).map((i) => i.name.replace(/_/g, ' '));
-    items = [main, ...items.filter((i) => !stated.includes(i))];
-    notes.push(`Your amount (${main.grams} g) was applied once, to ${main.name.replace(/_/g, ' ')}; ${parts.join(', ')} ${parts.length === 1 ? 'was' : 'were'} not added on top.`);
+    const names = stated.map(label);
+    return ask(`You gave ${stated[0].grams} g once, but the estimate lists ${names.join(' and ')}. How much of each did you eat? (e.g. \u201c${stated[0].grams} g ${names[0]}, 60 g ${names[1]}\u201d) \u2014 or enter the numbers yourself.`);
   }
 
-  // One weight for the whole plate and no amount on any item: it belongs to
-  // the main (first) item as the whole dish; extra listed items are not added.
+  // One weight and no item has an amount: fine for a single food; with
+  // several listed foods, ask what the weight covers instead of assuming.
   if (weights.length === 1 && items.every((i) => i.grams === 0)) {
-    const extras = items.slice(1).map((i) => i.name.replace(/_/g, ' ')).filter((n) => !['other', 'food', 'item', ''].includes(n.toLowerCase()));
-    items = [{ ...items[0], grams: Math.round(weights[0]), fromPerson: true, count: 0 }];
-    if (extras.length) notes.push(`You gave one amount for the whole plate, so it is counted as ${items[0].name.replace(/_/g, ' ')}; other things the model listed (${extras.join(', ')}) were not added separately.`);
+    const real = items.filter((i) => !placeholder(i));
+    if (real.length > 1) {
+      return ask(`Is the ${Math.round(weights[0])} g all ${label(real[0])}? The estimate also lists ${real.slice(1).map(label).join(', ')}. Say how much of each (or that it was all ${label(real[0])}), or enter the numbers yourself.`);
+    }
+    items = [{ ...(real[0] || items[0]), grams: Math.round(weights[0]), fromPerson: true, count: 0 }];
   }
+
   for (const i of items) {
     i.ref = findFood(i.match, i.name);
     const typed = weights.some((w) => Math.abs(w - i.grams) <= Math.max(2, w * 0.02));
@@ -246,6 +253,14 @@ export function validateEstimate(raw, context = {}) {
       i.grams = i.count * i.ref.piece.g;
       i.source = 'count';
     } else i.source = i.fromPerson ? 'described' : 'photo';
+  }
+  // A prepared variant (breaded, fried, creamy, in sauce ...) must not borrow
+  // a plain reference: coating and fat are not small corrections.
+  for (const i of items) {
+    const conflict = i.ref && preparationConflict(i.ref, i.name);
+    if (conflict) {
+      return ask(`The reference values cover ${i.ref.label}, not ${label(i)} (${conflict.join(', ')} adds coating or fat that a plain value leaves out). Enter the numbers yourself, or if it was plain, say \u201cplain ${i.ref.label}\u201d and estimate again.`);
+    }
   }
   const unsized = items.filter((i) => i.grams === 0);
   items = items.filter((i) => i.grams > 0);
@@ -320,6 +335,7 @@ export function validateEstimate(raw, context = {}) {
     kcalHigh: Math.max(k, round(high, 5)),
     proteinG: Math.round(protein),
     items: out,
+    notes,
     assumptions: [...lines, ...notes],
     seen,
   };
