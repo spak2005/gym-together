@@ -11,16 +11,36 @@ function int(value, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+export function exactOrigin(value) {
+  let u;
+  try {
+    u = new URL(value);
+  } catch {
+    throw new Error(`Invalid extra origin: ${JSON.stringify(value)}`);
+  }
+  const loopback = u.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(u.hostname);
+  if ((u.protocol !== 'https:' && !loopback) || u.username || u.password || value.includes('*') ||
+      `${u.origin}` !== value.replace(/\/$/, '') || (u.pathname !== '/' && u.pathname !== '')) {
+    throw new Error(`Extra origins must be exact https origins (no wildcard/path): ${JSON.stringify(value)}`);
+  }
+  return u.origin;
+}
+
 export function loadConfig(env = process.env, overrides = {}) {
   const host = env.GT_HOST || '127.0.0.1';
   const port = int(env.GT_PORT, 3017);
   const runtimeDir = path.resolve(env.GT_RUNTIME_DIR || path.join(ROOT, 'runtime'));
   // Public origin is what browsers see (e.g. a private HTTPS tailnet URL).
   const publicOrigin = (env.GT_PUBLIC_ORIGIN || `http://${host}:${port}`).replace(/\/$/, '');
-  const extraOrigins = (env.GT_ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim().replace(/\/$/, ''))
-    .filter(Boolean);
+  // Extra front-end origins allowed to make same-origin API writes, e.g. an
+  // updated Vercel review deployment that coexists with the original one.
+  // Exact origins only: no wildcards, paths or credentials; invalid values
+  // refuse to start rather than silently widening access.
+  const extraOrigins = [env.GT_ADDITIONAL_PUBLIC_ORIGINS, env.GT_ALLOWED_ORIGINS]
+    .flatMap((v) => (v || '').split(','))
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(exactOrigin);
   const allowedOrigins = new Set([publicOrigin, ...extraOrigins]);
   if (host === '127.0.0.1') {
     allowedOrigins.add(`http://127.0.0.1:${port}`);
