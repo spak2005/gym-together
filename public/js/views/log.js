@@ -72,12 +72,32 @@ export async function render({ root, params, app, isCurrent }) {
   const photoBox = h('div', { class: 'stack' });
   const estimateBox = h('div');
 
-  function fill(values) {
-    if (values.name != null) name.value = values.name;
-    if (values.serving != null) serving.value = values.serving;
-    if (values.kcal != null) kcalIn.input.value = String(values.kcal);
-    if (values.proteinG != null) proteinIn.input.value = String(values.proteinG);
+  // Fields the person has typed in. A late estimate never overwrites them;
+  // it offers "Use these numbers" instead.
+  const touched = new Set();
+  for (const [key, el] of [['name', name], ['serving', serving], ['kcal', kcalIn.input], ['proteinG', proteinIn.input]]) {
+    el.addEventListener('input', () => touched.add(key));
   }
+  function fill(values, { force = false } = {}) {
+    let skipped = false;
+    const set = (key, el, v) => {
+      if (v == null) return;
+      if (!force && touched.has(key)) {
+        skipped = true;
+        return;
+      }
+      el.value = String(v);
+    };
+    set('name', name, values.name);
+    set('serving', serving, values.serving);
+    set('kcal', kcalIn.input, values.kcal);
+    set('proteinG', proteinIn.input, values.proteinG);
+    return skipped;
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let polling = null; // { stopped } while waiting for an estimate
+  let keptEdits = false;
+  let nextStatus = ''; // message shown on the next render of the estimate area
 
   function renderEstimate() {
     clear(estimateBox);
@@ -93,44 +113,82 @@ export async function render({ root, params, app, isCurrent }) {
     const prep = input({ name: 'preparation', maxlength: 200, value: ctx.preparation || '', placeholder: 'e.g. fried in oil, grilled' });
     const ingr = input({ name: 'ingredients', maxlength: 300, value: ctx.ingredients || '', placeholder: 'e.g. sauce has cream' });
     const answer = input({ name: 'answer', maxlength: 200 });
-    const status = h('p', { class: 'small muted', role: 'status' });
+    const status = h('p', { class: 'small muted', role: 'status' }, nextStatus);
+    nextStatus = '';
     const go = h('button', { type: 'button', class: 'btn block' }, draft.estimate ? 'Estimate again' : 'Estimate from photo');
     const stop = h('button', { type: 'button', class: 'btn ghost block', hidden: true }, 'Stop waiting \u2014 I\u2019ll enter it myself');
-    let controller = null;
     let ticker = null;
     const finishWaiting = () => {
       clearInterval(ticker);
-      controller = null;
+      if (polling) polling.stopped = true;
+      polling = null;
       stop.hidden = true;
       go.disabled = false;
     };
     stop.addEventListener('click', () => {
-      controller?.abort();
       finishWaiting();
+      // Also stop the server-side job so the shared model is free sooner.
+      api(`/api/drafts/${draft.id}/estimate`, { method: 'DELETE' }).catch(() => {});
       status.textContent = 'Stopped waiting. Enter the numbers below.';
       kcalIn.input.focus();
     });
+    const showResult = (next, before) => {
+      finishWaiting();
+      const after = JSON.stringify([next.estimateStatus, next.estimate, next.estimateError]);
+      draft = next;
+      if (after === before) {
+        nextStatus = 'The estimate was interrupted. Try again, or enter the numbers yourself.';
+        renderEstimate();
+        return;
+      }
+      keptEdits = draft.estimate?.status === 'ok' ? fill(draft.estimate) : false;
+      renderEstimate();
+    };
     go.addEventListener('click', async () => {
       go.disabled = true;
       stop.hidden = false;
-      controller = new AbortController();
+      const token = { stopped: false };
+      polling = token;
       const started = Date.now();
-      const typical = vision.typicalSeconds ? ` Usually about ${vision.typicalSeconds} s on this server.` : '';
-      const tick = () => (status.textContent = `Estimating\u2026 ${Math.round((Date.now() - started) / 1000)} s.${typical}`);
+      const before = JSON.stringify([draft.estimateStatus, draft.estimate, draft.estimateError]);
+      const typical = vision.typicalSeconds ? ` Usually about ${vision.typicalSeconds} s, sometimes longer.` : '';
+      const tick = () => (status.textContent = `Estimating\u2026 ${Math.round((Date.now() - started) / 1000)} s.${typical} You can keep typing below meanwhile.`);
       tick();
       ticker = setInterval(tick, 1000);
       try {
+        // Start (or join) the job, then poll: no single request has to stay
+        // open for the whole inference, so proxies can't time it out.
         const res = await api(`/api/drafts/${draft.id}/estimate`, {
           method: 'POST',
-          signal: controller.signal,
-          body: { portion: portion.value, preparation: prep.value, ingredients: ingr.value, answer: answer.value },
+          body: { portion: portion.value, preparation: prep.value, ingredients: ingr.value, answer: answer.value, async: true },
         });
-        finishWaiting();
-        draft = res.draft;
-        if (draft.estimate?.status === 'ok') fill(draft.estimate);
-        renderEstimate();
+        if (res.draft.estimateStatus !== 'pending') return showResult(res.draft, before);
+        const deadline = Date.now() + 4 * 60_000;
+        while (!token.stopped && isCurrent()) {
+          await sleep(3000);
+          if (token.stopped || !isCurrent()) return;
+          let poll;
+          try {
+            poll = await api(`/api/drafts/${draft.id}`);
+          } catch (e) {
+            if (e.status === 404) {
+              finishWaiting();
+              status.textContent = 'This entry is no longer open.';
+              return;
+            }
+            if (Date.now() > deadline) throw e;
+            continue; // brief network trouble: keep waiting until the deadline
+          }
+          if (poll.draft.estimateStatus !== 'pending') return showResult(poll.draft, before);
+          if (Date.now() > deadline) {
+            finishWaiting();
+            api(`/api/drafts/${draft.id}/estimate`, { method: 'DELETE' }).catch(() => {});
+            status.textContent = 'No estimate after 4 minutes. Enter the numbers yourself, or try again later.';
+            return;
+          }
+        }
       } catch (e) {
-        if (e.name === 'AbortError') return;
+        if (token.stopped) return;
         finishWaiting();
         status.textContent = e.message;
       }
@@ -153,6 +211,13 @@ export async function render({ root, params, app, isCurrent }) {
           (est.items?.length ? est.notes : est.assumptions)?.length
             ? h('ul', { class: 'plain' }, (est.items?.length ? est.notes : est.assumptions).map((a) => h('li', null, a)))
             : null,
+          keptEdits ? h('div', { class: 'row wrap' },
+            h('p', { class: 'small' }, 'Your typed numbers were kept.'),
+            h('button', { type: 'button', class: 'btn small', onclick: () => {
+              fill(est, { force: true });
+              keptEdits = false;
+              renderEstimate();
+            } }, 'Use these numbers')) : null,
           h('p', { class: 'small muted' }, `Food identified by ${est.provider || 'the model'} (experimental); amounts come from what you typed where you gave them. Calories use USDA reference values for common foods, otherwise the model\u2019s own guess, which can be well off. The numbers are filled in below \u2014 change them to match what you actually ate.`))
         : null,
       est?.status === 'needs_clarification'
@@ -211,7 +276,7 @@ export async function render({ root, params, app, isCurrent }) {
         h('div', { class: 'recent' }, recent.map((r) => h('button', {
           type: 'button',
           onclick: () => {
-            fill(r);
+            fill(r, { force: true });
             reuse = !draft;
             kcalIn.input.focus();
             toast('Filled in from a recent meal. Check the amount, then log it.');
