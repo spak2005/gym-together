@@ -1,0 +1,124 @@
+# Gym Together
+
+A quiet, private, mobile-first food log for two friends with different goals. Each person logs meals (by photo or by hand), sees today's calorie **range** and protein target, and can choose exactly what — if anything — their buddy may see. Installable as a PWA, with opt-in buddy milestone notifications.
+
+- One Node 24 process (API + static app + push outbox dispatcher), SQLite via the built-in `node:sqlite`.
+- Plain ES-module front end with no build step, no framework and no external assets or CDNs.
+- Optional photo estimates from a **project-local** vision model (llama.cpp + Qwen3-VL 2B on loopback). Manual entry always works.
+
+## Install
+
+Requires Node ≥ 24 (built with 24.21.0). Everything installs inside this folder.
+
+```bash
+npm ci                     # sharp, web-push (+ dev: playwright, axe)
+# optional, for browser tests only (project-local Chromium):
+PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright npx playwright install chromium
+```
+
+## Run
+
+```bash
+npm start                  # http://127.0.0.1:3017, vision disabled, manual entry only
+```
+
+For a real deployment, copy the env template and start through the launcher:
+
+```bash
+cp ops/gym-together.env.example runtime/gym-together.env && chmod 600 runtime/gym-together.env
+# edit runtime/gym-together.env (public origin, vision settings)
+scripts/run.sh             # or: npm run start:env
+```
+
+The first start creates `runtime/` (mode 700) with the SQLite database, `photos/`, and `secrets/vapid.json` (push keys, mode 600). The production database starts **empty** — there are no seed users. `runtime/` is git-ignored and is never served over HTTP.
+
+Key settings (all optional; see `ops/gym-together.env.example`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GT_HOST` / `GT_PORT` | `127.0.0.1` / `3017` | Bind address (keep loopback) |
+| `GT_PUBLIC_ORIGIN` | `http://127.0.0.1:3017` | URL browsers use. An `https://` origin switches to `__Host-` Secure cookies + HSTS and is the origin accepted for writes |
+| `GT_VISION_PROVIDER` | `disabled` | `openai-compatible` to enable photo estimates |
+| `GT_VISION_BASE_URL`, `GT_VISION_MODEL`, `GT_VISION_API_KEY_FILE` | — | Provider endpoint (config-owned only), model alias, path to the key file (the key itself never goes in env or git) |
+| `GT_VISION_TIMEOUT_MS` / `GT_VISION_TYPICAL_SECONDS` / `GT_VISION_LABEL` | 45000 / – / model | Timeout, the wait hint shown to users, and the label shown with estimates |
+| `GT_PUSH_GRACE_SECONDS` | 20 | Delay before a buddy milestone is sent, so a quick undo cancels it |
+| `GT_SESSION_TTL_HOURS` | 720 | Session lifetime (sliding) |
+
+### Supervision
+
+Example systemd **user** units are in `ops/`:
+- `gym-together.service.example` (the app, via `scripts/run.sh`);
+- `gym-together-vision.service.example` (the loopback llama.cpp server; 2 threads, 1 slot, key read from a file).
+
+The build itself installs nothing. Health check: `curl -s http://127.0.0.1:3017/api/health` → `{"ok":true}`.
+
+### Private HTTPS on the tailnet (candidate, not applied by the build)
+
+Ports 443/8443/8444/8445 are already used by other services and must stay as they are. To add the app on **8446** only:
+
+```bash
+tailscale serve --bg --https=8446 http://127.0.0.1:3017     # adds 8446; leaves other ports alone
+# set GT_PUBLIC_ORIGIN=https://<node>.<tailnet>.ts.net:8446 in runtime/gym-together.env, then restart the app
+tailscale serve --https=8446 off                              # removes only this route
+```
+
+This is tailnet-only (no Funnel or public exposure). Both phones need tailnet access to reach it, and sign-in is still required.
+
+## Using the app
+
+1. **Create an account.** Pick a username and a password (10+ characters). No email address is needed.
+2. **Set up** (about a minute, and you can change it later in Settings → Profile & targets):
+   - Enter your name, your goal (gain / lose / maintain), your units and your time zone (detected from the phone).
+   - *Optional estimate:* age, height, current weight, whole-day activity and the formula coefficient (+5 / −161, the two constants of the Mifflin–St Jeor equation). The app shows estimated maintenance and a suggested calorie **range** (±100 kcal) and protein target (1.6 g/kg) with the assumptions behind them. You can edit any number before saving.
+   - *Or skip it* and enter targets you already use. No body measurements are stored in that case.
+   - Automatic suggestions are for healthy adults. They are never set below max(resting energy, 1200 kcal), and there are no deadlines or physique predictions.
+3. **Log food** from Today:
+   - **Photograph food** (camera) or **Choose photo** (library). The photo is re-encoded in the browser and again on the server, with location and other metadata removed.
+   - If photo estimates are enabled, optionally say how much you ate, how it was cooked and anything hidden (oil, sauces), then tap **Estimate from photo**. On this server that takes about 20–60 s, and you can tap **Stop waiting** at any time. The estimate is a rough guess: it shows a range, what the model saw and its assumptions, and it fills in the fields for you to correct. Non-food photos get a clarification request, not numbers.
+   - **Enter manually** works the same way without a photo. **Recent** fills the form from a past meal.
+   - Nothing counts until you tap **Log meal** and the server confirms it. Double taps and retries never log twice.
+   - Tap any meal to edit or delete it, or to move it to an earlier day.
+4. **Today** shows calories against your range (*Below / In range / Above* — neutral wording, no shaming and no "eat more" race) and protein against your target. Reaching the protein target or entering your range from below shows a small, one-time note for that day.
+5. **Trends** shows 7 or 28 days of calories and protein against each day's own targets:
+   - Days with no entries are shown as gaps ("unknown"), not zero, and are left out of averages.
+   - Weight logging is optional and visible only to you. It never changes targets by itself.
+6. **Buddy:**
+   - **Invite:** Settings → Buddies → **Create invite link**, then send it to your buddy yourself. Links work once and expire after 3 days, and you can revoke them.
+   - **Accept:** your buddy opens the link, signs in and taps **Accept invite**.
+   - **Sharing:** linking shares nothing. Each of you chooses *Daily totals & milestones*, *Targets* and *Meal details* separately. Changes apply immediately, and **Unlink** removes everything for both of you. Weight and measurements are never shared.
+   - **Live view:** your buddy's card updates about every 10 seconds while the app is open, labelled with *their* day.
+7. **Notifications** (Settings → Notifications):
+   - Tap **Enable notifications**. The app never asks automatically.
+   - On **iPhone/iPad (iOS 16.4+)**, first add the app to the Home Screen (Safari → Share → Add to Home Screen) and open it from there. On **Android**, install it from Chrome's ⋮ menu.
+   - Turn on **Buddy milestones** to hear when a buddy who shares totals with you reaches a goal.
+   - Use **Mute all** and **Quiet hours** (in your own time zone) to control when they arrive. Notifications held overnight that go stale are dropped rather than delivered late.
+   - **Send a test notification** checks the device.
+   - Signing out removes this device's subscription.
+
+## Privacy and security summary
+
+- Passwords are hashed with scrypt.
+- Sessions are opaque, stored hashed, HttpOnly and SameSite=Lax (Secure/`__Host-` over HTTPS), with expiry and logout.
+- Writes require a custom header plus a same-origin Origin. Sign-in is throttled, and request sizes are bounded.
+- Every query is scoped to the signed-in user or to a currently valid buddy grant. Photos are checked again on every request and are `no-store`.
+- The service worker caches only the public app shell, never API responses or photos.
+- Push endpoints are restricted to known HTTPS push services and resolved only to public IPs. Redirects are never followed. Payloads contain only a display name and the milestone, never numbers or photos.
+- Photo estimates stay on this machine (loopback model). No photo is sent to any external service.
+
+## Tests
+
+```bash
+npm test                                  # unit + API (isolated runtime/test stores, synthetic users, mock push)
+npm run test:e2e                          # browser: two accounts, 360/390/430 px, axe, offline, restart
+GT_E2E_LIVE_VISION=1 npm run test:e2e     # + a real estimate through the local vision server
+npm run test:live-vision                  # API-level live checks: food, non-food, timeout fallback, persistence
+```
+
+See `docs/BUILD-REPORT.md` for the actual results and what remains unverified (real push to a phone, the private HTTPS route, and the buddy's network access).
+
+## Known limitations
+
+- **HEIC:** the server cannot decode HEIC (the prebuilt image library lacks HEVC). The browser converts photos to JPEG before upload. iOS Safari can do this, but browsers that can't decode HEIC get a clear message to pick the photo again, switch the camera to "Most Compatible", or log without a photo. HEIC conversion on a real iPhone has not been verified by the build.
+- **Photo estimates** come from a small 2B model on CPU. They are slow (about 20–60 s), they can be well off, and they make no accuracy guarantee. Treat them as a starting point.
+- **Push** has been verified only at the server level (mock transport). Whether a real phone receives notifications, including on iPhone with the app closed, has not been tested.
+- Targets are estimates for healthy adults, not medical advice. They are not suitable during pregnancy, while breastfeeding, or with conditions that need prescribed nutrition.

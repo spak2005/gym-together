@@ -363,6 +363,29 @@ try {
     await A.page.getByText('Not sharing anything with you yet').waitFor({ timeout: 15000 });
   });
 
+  await check('Offline: banner shown, save fails visibly, nothing logged, retry after reconnect logs once', async () => {
+    const p = B.page;
+    await p.goto(base + '/#/log');
+    await p.getByLabel('What did you eat?').fill('Synthetic offline snack');
+    await p.getByLabel('Calories').fill('150');
+    await p.getByLabel('Protein').fill('5');
+    await B.ctx.setOffline(true);
+    await p.locator('#banner').filter({ hasText: 'offline' }).waitFor();
+    await p.getByRole('button', { name: 'Log meal' }).click();
+    const err = p.getByRole('alert').filter({ hasText: /Not saved/ });
+    await err.waitFor();
+    const msg = await err.innerText();
+    assert.match(p.url(), /#\/log/, 'stays on the form');
+    await shot(p, '360-offline-not-saved');
+    await B.ctx.setOffline(false);
+    await p.getByRole('button', { name: 'Log meal' }).click();
+    await p.waitForURL(/#\/today/);
+    await p.getByText('Synthetic offline snack').waitFor();
+    const count = await p.evaluate(async () => (await (await fetch('/api/day')).json()).meals.filter((m) => m.name === 'Synthetic offline snack').length);
+    assert.equal(count, 1);
+    return `offline message: "${msg}"; after reconnect the same request logged exactly once`;
+  });
+
   await check('Server restart: the open phone keeps its session and sees the same data', async () => {
     const { dir, port } = srv;
     await srv.close({ keep: true });
@@ -470,9 +493,9 @@ try {
     assert.deepEqual(externalRequests, []);
   });
   await check('No console errors or CSP violations', async () => {
-    const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|404|409|410)/.test(e));
+    const relevant = consoleErrors.filter((e) => !/Failed to load resource: (the server responded with a status of (401|404|409|410)|net::ERR_INTERNET_DISCONNECTED)/.test(e));
     assert.equal(relevant.length, 0, relevant.join(' | '));
-    return `${consoleErrors.length - relevant.length} expected 4xx resource logs ignored`;
+    return `${consoleErrors.length - relevant.length} expected 4xx/offline resource logs ignored`;
   });
 } finally {
   await browser.close();
