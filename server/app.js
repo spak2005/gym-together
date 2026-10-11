@@ -25,7 +25,9 @@ export function worstCaseMicro(v) {
   return Math.ceil(inputTokens * v.priceInputPerM + v.maxOutputTokens * v.priceOutputPerM);
 }
 
-function hostedBudget(db, v, clock) {
+// The hosted provider's app budget, exactly as the app builds it (also used
+// by the direct-adapter evaluation).
+export function hostedBudget(db, v, clock = Date.now) {
   return createBudget(db, {
     dailyUsd: v.dailyBudgetUsd,
     perUserDaily: v.perUserDaily,
