@@ -32,7 +32,7 @@ scripts/run.sh             # or: npm run start:env
 
 The first start creates `runtime/` (mode 700) with the SQLite database, `photos/`, and `secrets/vapid.json` (push keys, mode 600). The production database starts **empty** — there are no seed users. `runtime/` is git-ignored and is never served over HTTP.
 
-Key settings (all optional; see `ops/gym-together.env.example`):
+Key settings (all optional; see `ops/gym-together.env.example`). The env file is **sourced by bash**, so quote any value containing spaces, e.g. `GT_VISION_LABEL='on-server Qwen3-VL 2B'`. `GT_ENV_FILE` points `scripts/run.sh` at a different file.
 
 | Variable | Default | Meaning |
 |---|---|---|

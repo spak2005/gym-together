@@ -1,0 +1,26 @@
+// The env example is sourced by bash in scripts/run.sh, so it must be valid
+// shell: every value with spaces quoted, no commands executed while loading.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+
+const EXAMPLE = 'ops/gym-together.env.example';
+
+test('env example sources cleanly in bash with the intended values', () => {
+  const r = spawnSync('bash', ['-euc', 'set -a; . "$1"; set +a; printf "%s\\n" "$GT_VISION_LABEL" "$GT_PORT" "$GT_VISION_PROVIDER"', '_', EXAMPLE], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, '');
+  assert.deepEqual(r.stdout.trim().split('\n'), ['on-server Qwen3-VL 2B', '3017', 'openai-compatible']);
+});
+
+test('every assignment in the env example is shell-safe', () => {
+  for (const line of fs.readFileSync(EXAMPLE, 'utf8').split('\n')) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    const m = /^([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line);
+    assert.ok(m, `not a plain assignment: ${line}`);
+    const value = m[2];
+    if (/[\s$`;&|<>()]/.test(value)) assert.match(value, /^'[^']*'$/, `unquoted special characters: ${line}`);
+  }
+  assert.doesNotThrow(() => execFileSync('bash', ['-n', 'scripts/run.sh']));
+});
