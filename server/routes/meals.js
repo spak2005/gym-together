@@ -214,6 +214,8 @@ export function register(router, ctx) {
     return m;
   }
 
+  router.add('GET', '/api/meals/:id', ({ params, user }) => ({ meal: mealView(ownMeal(user, params.id)) }));
+
   router.add('PATCH', '/api/meals/:id', async ({ params, json, user }) => {
     const p = requireProfile(db, user);
     const b = await json();
@@ -260,7 +262,7 @@ export function register(router, ctx) {
   });
 
   // Recent meals offered for reuse. Reuse makes a new draft on the client; it never logs anything by itself.
-  router.add('GET', '/api/meals/recent', ({ user }) => {
+  router.add('GET', '/api/recent-meals', ({ user }) => {
     const rows = db
       .prepare(
         `SELECT name, serving, kcal, protein_g, MAX(consumed_at) AS last FROM meals

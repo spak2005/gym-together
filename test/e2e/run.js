@@ -1,0 +1,415 @@
+// Browser end-to-end check with project-local Playwright Chromium against an
+// isolated test server (synthetic accounts, throwaway runtime/test store, mock
+// push transport). Writes phone-width screenshots to docs/screenshots/.
+//   PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright npm run test:e2e
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
+import { chromium } from 'playwright';
+import AxeBuilder from '@axe-core/playwright';
+import { startServer } from '../helpers.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SHOTS = path.join(ROOT, 'docs', 'screenshots');
+fs.mkdirSync(SHOTS, { recursive: true });
+
+const results = [];
+function check(name, fn) {
+  return fn().then(
+    (detail) => results.push({ name, ok: true, detail: detail ?? '' }),
+    (err) => results.push({ name, ok: false, detail: err.message.split('\n')[0] }),
+  );
+}
+
+const srv = await startServer({ env: { GT_TRUST_PROXY: '0' }, startBackground: true });
+const base = srv.origin;
+const browser = await chromium.launch();
+const externalRequests = [];
+const consoleErrors = [];
+
+async function phone(width, height = 844) {
+  const ctx = await browser.newContext({
+    viewport: { width, height }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36',
+    timezoneId: 'Europe/London',
+  });
+  // Count permission prompts so we can prove none happen without a tap.
+  await ctx.addInitScript(() => {
+    window.__permissionRequests = 0;
+    if (window.Notification) {
+      const orig = Notification.requestPermission.bind(Notification);
+      Notification.requestPermission = (...a) => {
+        window.__permissionRequests++;
+        return orig(...a);
+      };
+    }
+  });
+  const page = await ctx.newPage();
+  page.on('request', (r) => {
+    const u = new URL(r.url());
+    if (!['http:', 'https:'].includes(u.protocol)) return;
+    if (u.origin !== base) externalRequests.push(r.url());
+  });
+  page.on('console', (m) => {
+    if (m.type() === 'error') consoleErrors.push(`${width}px: ${m.text()}`);
+  });
+  page.on('pageerror', (e) => consoleErrors.push(`${width}px pageerror: ${e.message}`));
+  return { ctx, page };
+}
+
+async function shot(page, name) {
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: false });
+}
+
+async function noOverflow(page) {
+  const { sw, iw } = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+  assert.ok(sw <= iw, `horizontal overflow: scrollWidth ${sw} > ${iw}`);
+}
+
+async function axe(page, label) {
+  const r = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  const serious = r.violations.filter((v) => ['serious', 'critical'].includes(v.impact));
+  assert.equal(serious.length, 0, `${label}: ${serious.map((v) => `${v.id} (${v.nodes.length})`).join(', ')}`);
+  return `${label}: ${r.violations.length} minor/moderate, 0 serious/critical`;
+}
+
+async function register(page, handle) {
+  await page.goto(base + '/');
+  await page.getByRole('button', { name: 'Create account' }).first().click();
+  await page.getByLabel('Username').fill(handle);
+  await page.getByLabel('Password').fill('synthetic-password-1');
+  await page.locator('form button[type=submit]').click();
+  await page.waitForURL(/#\/onboarding/);
+}
+
+const syntheticMeal = await sharp({ create: { width: 1200, height: 900, channels: 3, background: { r: 210, g: 170, b: 120 } } })
+  .composite([{ input: Buffer.from('<svg width="1200" height="900"><circle cx="600" cy="450" r="300" fill="#f4efe6"/><circle cx="560" cy="420" r="120" fill="#c9893f"/><circle cx="680" cy="500" r="90" fill="#6b8f3a"/></svg>') }])
+  .jpeg().withMetadata({ orientation: 6 }).toBuffer();
+const mealFile = path.join(srv.dir, 'synthetic-meal.jpg');
+fs.writeFileSync(mealFile, syntheticMeal);
+
+const A = await phone(390);
+const B = await phone(360, 780);
+let inviteUrl;
+
+try {
+  // ---------- Account A: estimate path ----------
+  await check('A registers and is sent to onboarding', async () => {
+    await register(A.page, 'synthetic_ada');
+    await shot(A.page, '390-onboarding-1');
+    return axe(A.page, 'onboarding step 1');
+  });
+
+  await check('A onboarding estimate: 25y/175cm/70kg/low/+5/gain → 2540–2740 kcal, 112 g', async () => {
+    const p = A.page;
+    await p.getByLabel('What should we call you?').fill('Synthetic Ada');
+    await p.getByRole('button', { name: 'Gain weight / build muscle' }).click();
+    await p.getByRole('button', { name: 'Continue' }).click();
+    await p.getByLabel('Age').fill('25');
+    await p.getByLabel('Height').fill('175');
+    await p.getByLabel('Current weight').fill('70');
+    await p.getByRole('button', { name: /Mostly sitting/ }).click();
+    await p.getByRole('button', { name: /^\+5/ }).click();
+    await shot(p, '390-onboarding-2');
+    await p.getByRole('button', { name: 'Calculate a starting range' }).click();
+    await p.getByLabel('Calories from').waitFor();
+    assert.equal(await p.getByLabel('Calories from').inputValue(), '2540');
+    assert.equal(await p.getByLabel('to', { exact: true }).inputValue(), '2740');
+    assert.equal(await p.getByLabel('Protein each day').inputValue(), '112');
+    await shot(p, '390-onboarding-3');
+    const a11y = await axe(p, 'onboarding targets');
+    await p.getByRole('button', { name: 'Save and start' }).click();
+    await p.waitForURL(/#\/today/);
+    return a11y;
+  });
+
+  for (const w of [360, 390, 430]) {
+    await check(`Today at ${w}px: capture action dominant, no horizontal overflow`, async () => {
+      await A.page.setViewportSize({ width: w, height: 844 });
+      await A.page.goto(base + '/#/today');
+      const cap = A.page.getByRole('button', { name: 'Photograph food' });
+      await cap.waitFor();
+      const box = await cap.boundingBox();
+      assert.ok(box.height >= 64, `capture height ${box.height}`);
+      assert.ok(box.y + box.height < 400, `capture below fold region (${box.y})`);
+      assert.ok(box.width >= w - 48, `capture width ${box.width}`);
+      for (const b of await A.page.locator('button:visible, a.btn:visible, .nav a').all()) {
+        const bb = await b.boundingBox();
+        if (bb) assert.ok(bb.height >= 40, `small tap target ${await b.innerText()} ${bb.height}`);
+      }
+      await noOverflow(A.page);
+      await shot(A.page, `${w}-today-empty`);
+      return `capture ${Math.round(box.width)}×${Math.round(box.height)} at y=${Math.round(box.y)}`;
+    });
+  }
+  await A.page.setViewportSize({ width: 390, height: 844 });
+
+  await check('Today a11y (axe)', () => axe(A.page, 'today'));
+
+  await check('A logs a manual meal; totals update only after server confirms', async () => {
+    const p = A.page;
+    await p.getByRole('link', { name: 'Enter manually' }).click();
+    await p.waitForURL(/#\/log/);
+    await p.getByLabel('What did you eat?').fill('Synthetic oats');
+    await p.getByLabel('Amount you ate').fill('1 bowl');
+    await p.getByLabel('Calories').fill('650');
+    await p.getByLabel('Protein').fill('30');
+    await shot(p, '390-log-manual');
+    const a11y = await axe(p, 'log manual');
+    await p.getByRole('button', { name: 'Log meal' }).click();
+    await p.waitForURL(/#\/today/);
+    await p.getByText('Synthetic oats').waitFor();
+    const big = await p.locator('.big').first().innerText();
+    assert.match(big, /650/);
+    return a11y;
+  });
+
+  await check('A photo flow: EXIF-rotated JPEG uploads, vision disabled state shown, manual confirm', async () => {
+    const p = A.page;
+    const chooser = p.waitForEvent('filechooser');
+    await p.getByRole('button', { name: 'Choose photo' }).click();
+    await (await chooser).setFiles(mealFile);
+    await p.waitForURL(/#\/log/);
+    await p.getByText('Photo estimates aren’t set up yet').waitFor();
+    await p.getByLabel('What did you eat?').fill('Synthetic rice bowl');
+    await p.getByLabel('Calories').fill('1950');
+    await p.getByLabel('Protein').fill('90');
+    await shot(p, '390-log-photo');
+    await p.getByRole('button', { name: 'Log meal' }).click();
+    await p.waitForURL(/#\/today/);
+    await p.getByText('Synthetic rice bowl').waitFor();
+    const toast = await p.locator('#toast').innerText();
+    const src = await p.locator('.meal-list img.thumb').first().getAttribute('src');
+    const dims = await p.evaluate(async (u) => {
+      const r = await fetch(u);
+      const b = await createImageBitmap(await r.blob());
+      return { w: b.width, h: b.height, cc: r.headers.get('cache-control') };
+    }, src);
+    assert.ok(dims.h > dims.w, `orientation not applied: ${dims.w}x${dims.h}`);
+    assert.match(dims.cc, /no-store/);
+    await shot(p, '390-today-logged');
+    return `celebration toast: "${toast}"; stored photo ${dims.w}×${dims.h} (portrait after EXIF rotate), ${dims.cc}`;
+  });
+
+  await check('A edits a meal and totals follow', async () => {
+    const p = A.page;
+    await p.getByRole('link', { name: /Synthetic oats/ }).click();
+    await p.waitForURL(/#\/meal\//);
+    await p.getByLabel('Calories').fill('600');
+    await shot(p, '390-edit-meal');
+    await p.getByRole('button', { name: 'Save changes' }).click();
+    await p.waitForURL(/#\/today/);
+    await p.waitForFunction(() => document.querySelector('.big')?.textContent.includes('2,550'));
+    return 'total 600 + 1950 = 2,550 kcal shown';
+  });
+
+  await check('Trends: renders gaps vs logged, no overflow at 360px, axe', async () => {
+    const p = A.page;
+    await p.setViewportSize({ width: 360, height: 780 });
+    await p.goto(base + '/#/trends');
+    await p.getByRole('heading', { name: 'Calories' }).waitFor();
+    const gaps = await p.locator('.chart-plot').first().locator('.gap').count();
+    const bars = await p.locator('.chart-plot').first().locator('.bar').count();
+    assert.equal(bars, 1);
+    assert.equal(gaps, 6);
+    await noOverflow(p);
+    await shot(p, '360-trends');
+    await p.getByRole('button', { name: 'Last 28 days' }).click();
+    await p.waitForFunction(() => document.querySelectorAll('.chart-plot')[0]?.querySelectorAll('.col').length === 28);
+    await noOverflow(p);
+    const a11y = await axe(p, 'trends');
+    await p.setViewportSize({ width: 390, height: 844 });
+    return `7-day: ${bars} bar, ${gaps} gap markers; ${a11y}`;
+  });
+
+  await check('Settings renders, notification enable is button-only (no auto prompt), axe', async () => {
+    const p = A.page;
+    await p.goto(base + '/#/settings');
+    await p.getByRole('heading', { name: 'Notifications' }).waitFor();
+    assert.equal(await p.evaluate(() => window.__permissionRequests), 0, 'permission requested without a tap');
+    await noOverflow(p);
+    await shot(p, '390-settings');
+    return axe(p, 'settings');
+  });
+
+  // ---------- Account B: manual-targets path, invite & live sharing ----------
+  await check('B registers with manual targets (no physiology inputs)', async () => {
+    const p = B.page;
+    await register(p, 'synthetic_ben');
+    await p.getByLabel('What should we call you?').fill('Synthetic Ben');
+    await p.getByRole('button', { name: 'Lose weight' }).click();
+    await p.getByRole('button', { name: 'Continue' }).click();
+    await p.getByRole('button', { name: /Skip/ }).click();
+    await p.getByLabel('Calories from').fill('1900');
+    await p.getByLabel('to', { exact: true }).fill('2100');
+    await p.getByLabel('Protein each day').fill('120');
+    await shot(p, '360-onboarding-manual');
+    await p.getByRole('button', { name: 'Save and start' }).click();
+    await p.waitForURL(/#\/today/);
+  });
+
+  await check('A creates an invite link; B redeems it', async () => {
+    const p = A.page;
+    await p.goto(base + '/#/settings/buddies');
+    await p.getByRole('button', { name: 'Create invite link' }).click();
+    inviteUrl = (await p.locator('.link-box').innerText()).trim();
+    assert.match(inviteUrl, /#\/invite\/[A-Za-z0-9_-]{20,}/);
+    await B.page.goto(inviteUrl);
+    await B.page.getByRole('button', { name: 'Accept invite' }).click();
+    await B.page.waitForURL(/#\/settings\/buddies/);
+    await B.page.getByText('Synthetic Ada', { exact: true }).first().waitFor();
+    return 'linked';
+  });
+
+  await check('Reusing the same invite fails cleanly', async () => {
+    await B.page.goto(inviteUrl);
+    await B.page.getByRole('button', { name: 'Accept invite' }).click();
+    await B.page.getByRole('alert').filter({ hasText: /no longer|isn’t valid|already/ }).waitFor();
+  });
+
+  await check('New link shares nothing by default (A sees "not sharing")', async () => {
+    await A.page.goto(base + '/#/today');
+    await A.page.getByText('Not sharing anything with you yet').waitFor();
+  });
+
+  let t0;
+  await check('B turns on totals; A sees them live within the polling interval', async () => {
+    await B.page.goto(base + '/#/settings/buddies');
+    await B.page.getByRole('switch', { name: 'Daily totals & milestones' }).click();
+    t0 = Date.now();
+    await A.page.getByText('Nothing logged yet', { exact: true }).waitFor({ timeout: 15000 });
+    return `visible after ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+  });
+
+  await check('B logs a meal; A sees new total live; then B deletes it and A sees the correction', async () => {
+    const p = B.page;
+    await p.goto(base + '/#/log');
+    await p.getByLabel('What did you eat?').fill('Synthetic soup');
+    await p.getByLabel('Calories').fill('420');
+    await p.getByLabel('Protein').fill('25');
+    await p.getByRole('button', { name: 'Log meal' }).click();
+    await p.waitForURL(/#\/today/);
+    let t = Date.now();
+    await A.page.getByText('420 kcal · 25 g protein').waitFor({ timeout: 15000 });
+    const add = (Date.now() - t) / 1000;
+    await A.page.screenshot({ path: path.join(SHOTS, '390-today-buddy.png') });
+    await p.getByRole('link', { name: /Synthetic soup/ }).click();
+    await p.getByRole('button', { name: 'Delete meal' }).click();
+    await p.getByRole('button', { name: 'Tap again to delete' }).click();
+    await p.waitForURL(/#\/today/);
+    t = Date.now();
+    await A.page.getByText('Nothing logged yet', { exact: true }).waitFor({ timeout: 15000 });
+    return `add seen after ${add.toFixed(1)}s, delete seen after ${((Date.now() - t) / 1000).toFixed(1)}s`;
+  });
+
+  await check('Buddy view at 360/430px shows only shared fields, no target leak', async () => {
+    const link = await A.page.locator('a.buddy-card').getAttribute('href');
+    await A.page.setViewportSize({ width: 430, height: 932 });
+    await A.page.goto(base + '/' + link);
+    await A.page.getByText('Their day').waitFor();
+    const text = await A.page.locator('main').innerText();
+    assert.ok(!/Target range|1,900|2,100|120 g/.test(text), 'target leaked');
+    await noOverflow(A.page);
+    await shot(A.page, '430-buddy');
+    const a11y = await axe(A.page, 'buddy');
+    await A.page.setViewportSize({ width: 390, height: 844 });
+    return a11y;
+  });
+
+  await check('B revokes sharing; A loses access on next poll', async () => {
+    await B.page.goto(base + '/#/settings/buddies');
+    await B.page.getByRole('switch', { name: 'Daily totals & milestones' }).click();
+    await A.page.goto(base + '/#/today');
+    await A.page.getByText('Not sharing anything with you yet').waitFor({ timeout: 15000 });
+  });
+
+  await check('Service worker caches only the public shell (no /api/ or photos)', async () => {
+    const p = A.page;
+    await p.goto(base + '/#/today');
+    await p.evaluate(() => navigator.serviceWorker.ready);
+    await p.reload();
+    await p.getByRole('button', { name: 'Photograph food' }).waitFor();
+    const keys = await p.evaluate(async () => {
+      const out = [];
+      for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) out.push(new URL(r.url).pathname);
+      return out;
+    });
+    assert.ok(keys.length > 5, 'shell not cached');
+    assert.ok(!keys.some((k) => k.startsWith('/api/')), `api cached: ${keys}`);
+    return `${keys.length} shell entries cached, none under /api/`;
+  });
+
+  await check('Sign out clears the account: protected routes need sign-in and no private data remains', async () => {
+    const p = A.page;
+    await p.goto(base + '/#/settings');
+    await p.getByRole('button', { name: 'Sign out' }).click();
+    await p.waitForURL(/#\/welcome/);
+    await p.goto(base + '/#/trends');
+    await p.waitForURL(/#\/welcome/);
+    const text = await p.locator('body').innerText();
+    assert.ok(!/Synthetic oats|Synthetic Ada|2,550/.test(text));
+    const api = await p.evaluate(async () => (await fetch('/api/day')).status);
+    assert.equal(api, 401);
+  });
+
+  await check('Signed-out notification/deep link returns to its destination after sign-in', async () => {
+    const p = A.page;
+    await p.goto(base + '/#/trends');
+    await p.waitForURL(/#\/welcome/);
+    await p.getByLabel('Username').fill('synthetic_ada');
+    await p.getByLabel('Password').fill('synthetic-password-1');
+    await p.locator('form button[type=submit]').click();
+    await p.waitForURL(/#\/trends/);
+  });
+
+  await check('Sign-in page a11y and 360px layout', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+    const p = await ctx.newPage();
+    await p.goto(base + '/');
+    await p.getByRole('button', { name: 'Sign in' }).last().waitFor();
+    await noOverflow(p);
+    await shot(p, '360-welcome');
+    const r = await axe(p, 'welcome');
+    await ctx.close();
+    return r;
+  });
+
+  await check('Dark mode render (prefers-color-scheme)', async () => {
+    await A.page.emulateMedia({ colorScheme: 'dark' });
+    await A.page.goto(base + '/#/today');
+    await A.page.getByText('Synthetic rice bowl').waitFor();
+    await shot(A.page, '390-today-dark');
+    const r = await axe(A.page, 'today dark');
+    await A.page.emulateMedia({ colorScheme: 'light' });
+    return r;
+  });
+
+  await check('Reduced motion disables transitions', async () => {
+    await A.page.emulateMedia({ reducedMotion: 'reduce' });
+    const d = await A.page.evaluate(() => getComputedStyle(document.querySelector('.capture')).transitionDuration);
+    assert.match(d, /^0s/);
+  });
+
+  await check('No requests to any external origin', async () => {
+    assert.deepEqual(externalRequests, []);
+  });
+  await check('No console errors or CSP violations', async () => {
+    const relevant = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|404|409|410)/.test(e));
+    assert.equal(relevant.length, 0, relevant.join(' | '));
+    return `${consoleErrors.length - relevant.length} expected 4xx resource logs ignored`;
+  });
+} finally {
+  await browser.close();
+  await srv.close();
+}
+
+let failed = 0;
+for (const r of results) {
+  if (!r.ok) failed++;
+  console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
+}
+console.log(`\n${results.length - failed}/${results.length} browser checks passed`);
+process.exit(failed ? 1 : 0);
