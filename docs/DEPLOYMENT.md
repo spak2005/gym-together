@@ -46,6 +46,7 @@ Build the real bundle **after** running tests, and check the printed destination
 1. Set `GT_PUBLIC_ORIGIN=https://<the-deployment-url>` in `runtime/gym-together.env`, then restart the app service.
    - Writes from any other origin are refused, including the tunnel URL used directly.
    - Each Vercel *preview* has its own URL, so this must be updated per preview. A stable production alias avoids that.
+   - To keep an existing review URL working while a newer deployment is tried, leave `GT_PUBLIC_ORIGIN` on the original and add the new URL to `GT_ADDITIONAL_PUBLIC_ORIGINS` (exact origins only, comma-separated, then restart). Each URL gets its own `__Host-` cookie, so people sign in once per URL. Remove the entry when that deployment is retired.
 2. Keep `NODE_ENV=production` and `GT_VISION_DEBUG_RAW=0`. Raw model output is ignored in production anyway.
 3. Keep `GT_TRUST_PROXY=0`.
    - Behind Vercel plus the tunnel, every request arrives from loopback. The per-IP sign-in and registration limits are therefore shared by everyone; the per-username lockout still applies. That's acceptable for two users.

@@ -38,7 +38,8 @@ Key settings (all optional; see `ops/gym-together.env.example`). The env file is
 |---|---|---|
 | `GT_HOST` / `GT_PORT` | `127.0.0.1` / `3017` | Bind address (keep loopback) |
 | `GT_PUBLIC_ORIGIN` | `http://127.0.0.1:3017` | URL browsers use. An `https://` origin switches to `__Host-` Secure cookies + HSTS and is the origin accepted for writes |
-| `GT_VISION_PROVIDER` | `disabled` | `openai-compatible` to enable photo estimates |
+| `GT_ADDITIONAL_PUBLIC_ORIGINS` | — | Comma-separated **exact** extra front-end origins also accepted for writes (e.g. a newer review deployment alongside the original). `https://` only, no wildcards or paths; an invalid value stops the app from starting. `GT_PUBLIC_ORIGIN` stays the main origin |
+| `GT_VISION_PROVIDER` | `disabled` | `openai-compatible` to enable photo estimates (local model). `openai` selects the prepared hosted GPT-4o mini adapter, which is **off** and needs a budget; see [docs/HOSTED-VISION.md](docs/HOSTED-VISION.md) |
 | `GT_VISION_BASE_URL`, `GT_VISION_MODEL`, `GT_VISION_API_KEY_FILE` | — | Provider endpoint (config-owned only), model alias, path to the key file (the key itself never goes in env or git) |
 | `GT_VISION_TIMEOUT_MS` / `GT_VISION_TYPICAL_SECONDS` / `GT_VISION_LABEL` | 45000 / – / model | Timeout, the wait hint shown to users, and the label shown with estimates |
 | `GT_PUSH_GRACE_SECONDS` | 20 | Delay before a buddy milestone is sent, so a quick undo cancels it |
@@ -79,7 +80,10 @@ Details, limits, current evidence and the per-deploy checklist are in `docs/DEPL
    - *Optional estimate:* age, height, current weight, whole-day activity and the formula coefficient (+5 / −161, the two constants of the Mifflin–St Jeor equation). The app shows estimated maintenance and a suggested calorie **range** (±100 kcal) and protein target (1.6 g/kg) with the assumptions behind them. You can edit any number before saving.
    - *Or skip it* and enter targets you already use. No body measurements are stored in that case.
    - Automatic suggestions are for healthy adults. They are never set below max(resting energy, 1200 kcal), and there are no deadlines or physique predictions.
-3. **Log food** from Today:
+3. **Log food.** After signing in, the app opens on **Log** (also a tab, and the installed app's start screen):
+   - The big **Photograph food** button comes first. The camera opens only when you tap it; the app never asks for camera permission by itself.
+   - Below it is one short form (what, calories, protein) that is the single confirmation. Amount, day and time are folded away under one line.
+   - The same buttons are also on Today.
    - **Photograph food** (camera) or **Choose photo** (library). The photo is re-encoded in the browser and again on the server, with location and other metadata removed.
    - If photo estimates are enabled (experimental), say **how much you ate** — a count ("2 eggs", "one slice") or grams ("about 200 g of rice") — then tap **Estimate from photo**. The model recognises the food, but it can't measure amounts from a photo, so without an amount it asks for one. Adding how it was cooked or anything hidden (oil, sauces) helps.
    - For 34 common foods (fruit, eggs, rice, bread, pizza, chicken, fries, beans and others), calories and protein come from cited **USDA FoodData Central** values × your amount. For a count, it uses USDA's standard piece weight (e.g. a medium banana is 118 g). Anything else is shown as *the model's own guess* and can be well off.
