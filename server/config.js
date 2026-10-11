@@ -1,0 +1,72 @@
+// Runtime configuration. Everything private (database, photos, secrets) lives
+// under GT_RUNTIME_DIR, which is git-ignored and never served over HTTP.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function int(value, fallback) {
+  const n = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function loadConfig(env = process.env, overrides = {}) {
+  const host = env.GT_HOST || '127.0.0.1';
+  const port = int(env.GT_PORT, 3017);
+  const runtimeDir = path.resolve(env.GT_RUNTIME_DIR || path.join(ROOT, 'runtime'));
+  // Public origin is what browsers see (e.g. a private HTTPS tailnet URL).
+  const publicOrigin = (env.GT_PUBLIC_ORIGIN || `http://${host}:${port}`).replace(/\/$/, '');
+  const extraOrigins = (env.GT_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  const allowedOrigins = new Set([publicOrigin, ...extraOrigins]);
+  if (host === '127.0.0.1') {
+    allowedOrigins.add(`http://127.0.0.1:${port}`);
+    allowedOrigins.add(`http://localhost:${port}`);
+  }
+  const secure = publicOrigin.startsWith('https://');
+
+  const visionKeyFile = env.GT_VISION_API_KEY_FILE || '';
+
+  return {
+    root: ROOT,
+    host,
+    port,
+    runtimeDir,
+    dbPath: path.join(runtimeDir, 'gym-together.sqlite'),
+    photoDir: path.join(runtimeDir, 'photos'),
+    secretDir: path.join(runtimeDir, 'secrets'),
+    publicDir: path.join(ROOT, 'public'),
+    publicOrigin,
+    allowedOrigins,
+    secureCookies: secure,
+    cookieName: secure ? '__Host-gt_session' : 'gt_session',
+    sessionTtlMs: int(env.GT_SESSION_TTL_HOURS, 24 * 30) * 3600_000,
+    maxUploadBytes: int(env.GT_MAX_UPLOAD_MB, 12) * 1024 * 1024,
+    maxJsonBytes: 64 * 1024,
+    draftTtlMs: 48 * 3600_000,
+    // Delay before a buddy milestone is sent, so a quick undo can cancel it.
+    pushGraceMs: int(env.GT_PUSH_GRACE_SECONDS, 20) * 1000,
+    dispatchIntervalMs: int(env.GT_DISPATCH_INTERVAL_MS, 5000),
+    vapidSubject: env.GT_VAPID_SUBJECT || (secure ? publicOrigin : 'mailto:push-contact@gym-together.invalid'),
+    vision: {
+      provider: env.GT_VISION_PROVIDER || 'disabled',
+      baseUrl: env.GT_VISION_BASE_URL || '',
+      model: env.GT_VISION_MODEL || '',
+      apiKeyFile: visionKeyFile,
+      timeoutMs: int(env.GT_VISION_TIMEOUT_MS, 45000),
+      label: env.GT_VISION_LABEL || '',
+    },
+    trustProxy: env.GT_TRUST_PROXY === '1',
+    ...overrides,
+  };
+}
+
+export function ensurePrivateDirs(config) {
+  for (const dir of [config.runtimeDir, config.photoDir, config.secretDir]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+  }
+}

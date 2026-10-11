@@ -1,7 +1,13 @@
+# Dependencies and project-local tool caches (Playwright browsers)
 node_modules/
+.cache/
+
+# Secrets and environment
 .env
 .env.*
 !.env.example
+
+# Private runtime state: database, photos, VAPID/session secrets, test stores
 runtime/
 data/
 uploads/
@@ -9,9 +15,15 @@ uploads/
 *.sqlite-*
 *.db
 *.db-*
-.claude/
+
+# Logs and tool output
 logs/
+*.log
 dist/
 coverage/
 playwright-report/
 test-results/
+
+# Local agent/orchestrator control files
+.claude/
+.build-control/
