@@ -28,6 +28,8 @@ Build date 2026-10-11. This report covers only what was actually run. Evidence l
 - **Round 4:** `0c82b70` ask instead of inventing numbers for prepared or ambiguous estimates, plus the production debug guard · `c99e245` Vercel front-end bundle with `/api` proxy, proxy test, quick-tunnel helper, `docs/DEPLOYMENT.md` · `f13966d` round-4 docs.
 - **Round 5:** `0f2f589` added a toolbar flag that later proved ineffective (removed in round 7) · `3e843d2` docs hygiene (README, DEPLOYMENT, INSTALL, this report).
 - **Round 7:** the test isolation fix: tests can no longer overwrite the real `dist/vercel`, enforced by a byte-equality regression test. The ineffective toolbar flag is removed and the docs corrected. A flaky buddy-leak assertion (a substring search that could match digits inside a millisecond timestamp) became a structural key/value check.
+- **Round 8:** `09ea844` the `/api`-only HTTPS front (`ops/tls-proxy.js`), env example, unit template and tests · `4dd2af6` `docs/STABLE-BACKEND.md`. These are prepared only: no DNS records, no certificate, and the project's public listener is not activated.
+- **Round 9:** docs accuracy. The access gate and renewal wording is corrected, with the Let's Encrypt 64-day announcement cited, and the asset/cache proof file is referenced.
 
 Every commit used named-path staging. Before each one, the diff was scanned for private keys and tokens and checked against the vision key's contents (0 matches). No DB, photos, keys, env files or raw logs are committed.
 
@@ -35,7 +37,7 @@ Every commit used named-path staging. Before each one, the diff was scanned for 
 
 | Command | Result |
 |---|---|
-| `npm test` (unit + API) | **95/95 pass** in round 7 (45 unit incl. the bundle-isolation regression; 50 API incl. the proxy test) |
+| `npm test` (unit + API) | **104/104 pass** in round 8: 95 from round 7, plus 8 TLS-proxy integration tests on loopback with a temporary self-signed cert, plus 1 env-example check. Not rerun in round 9, which changed docs only |
 | `npm run test:e2e` (vision disabled) | **30/30 pass** |
 | `GT_E2E_LIVE_VISION=1 npm run test:e2e` | **31/31 pass**. A real in-browser estimate for "one banana" prefilled 105 kcal (1 × the USDA 118 g piece × 89 kcal/100 g); the estimate appeared after 41.3 s in the round-4 run (41.4 s and 65.0 s in round 3). Axe is clean on the new per-item basis tags |
 | `npm run test:live-vision` | **4/4 pass** in round 3 (estimate path unchanged for that single-food case) |

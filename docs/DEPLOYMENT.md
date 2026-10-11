@@ -75,7 +75,11 @@ Evidence from the coordinator's runs against the public review URL (synthetic ac
   - a same-origin manifest with 3 icons, an active service worker, no private API or photo cache entries, and no automatic permission request.
 - **1/1 live photo estimate through Vercel:** public banana sample, "120 g" → 107 kcal, 1 g protein (USDA FDC 173944) in 32.3 s, with no raw debug output.
 
-**Coordinator-reported, round 5 (later preview):** static assets matched the source bytes, and 3 private responses (`/api/me`, `/api/day`, a photo) were `no-store` and not CDN hits. The run's proof file is not present in the control folder, so the builder records this as coordinator-reported, not independently confirmed.
+**Asset and cache check (coordinator, 2026-10-11 08:53 UTC):** recorded in the git-ignored operational file `.build-control/assets-cache-reviewed.json`, summarised in the coordinator's task artifact `PUBLIC-REVIEW-ACCEPTANCE.md`.
+- **Assets:** 21 unmodified static assets were byte-equal to the source.
+- **HTML:** `index.html` was **not** byte-equal, because Vercel injects its feedback script. The strict self-only script CSP stays in place and blocks it.
+- **Private responses:** 3 checks (`/api/me`, `/api/day`, a photo) were `no-store`, and public `/api/health` returned 200.
+- **Not covered:** no physical device and no push receipt.
 
 **Not shown:**
 - a real phone, camera capture or HEIC photo;

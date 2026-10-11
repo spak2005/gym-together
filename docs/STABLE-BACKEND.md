@@ -1,7 +1,8 @@
 # Stable backend HTTPS — prepared, not activated
 
 **Status:** source and templates only, tested **locally** on loopback with a throwaway self-signed certificate.
-- **Not done:** no DNS record exists, no certificate has been issued, nothing is bound publicly, port 3019 is not open, and no unit is installed.
+- **Not done:** no DNS record exists, no certificate has been issued, the project's own public listener has not been activated, and no unit is installed.
+- **Unverified:** external reachability of port 3019 through the cloud firewall. The local tests used loopback only, which says nothing about public reachability.
 - **Not verified:** public reachability, the certificate itself, whether a Vercel rewrite works to a non-standard port, and renewal.
 
 ## Goal and shape
@@ -46,11 +47,15 @@ Local test (`test/api/tls-proxy.test.js`, loopback ephemeral ports, temp self-si
 
 - The root, `www`, wildcard and CAA records of `israelogbonna.com` must **not** change. The coordinator checked that the existing CAA already allows Let's Encrypt and that the hostname is currently absent.
 - The domain uses Vercel DNS (`ns1/ns2.vercel-dns.com`), so the records are added in that DNS zone.
-- **Access gate:** the DNS connector is absent, the CLI is logged out and the browser controller is unavailable. Someone with access must add the records. Never paste DNS or API tokens into chat.
+- **Access gate:**
+  - **DNS tooling:** the available DNS tooling can inspect and update existing records, but cannot *create* records. The two records above are new, so they need someone with creation access.
+  - **Credentials:** Vercel CLI authentication and a DNS credential for this zone have not been established.
+  - **No workarounds:** never replace the zone or rename or repurpose an existing record to get around this.
+  - **Tokens:** never paste DNS or API tokens into chat.
 
-## Activation (after approval; operator, in this order)
+## Activation (after the exact DNS records are approved and DNS access is usable; operator, in this order)
 
-1. **Issue the certificate** with a standard ACME DNS-01 client (free Let's Encrypt). Generate the private key on the VPS; it never leaves `runtime/tls/` (dir 700, files 600). The ACME client is **not installed or chosen yet**: certbot manual mode, lego or acme.sh in user space all need approval to install project-locally.
+1. **Issue the certificate** with a standard ACME DNS-01 client (free Let's Encrypt). Generate the private key on the VPS; it never leaves `runtime/tls/` (dir 700, files 600). No ACME client is selected or installed yet. Installing a verified, project-local, free ACME client is ordinary implementation work within the existing build/deploy scope; it needs no separate approval, because it's not a new paid account or purchase. Activation itself waits only for approval of the exact subdomain DNS records and usable DNS access.
 2. **Add the records:** add the TXT value for issuance, then remove it afterwards. Add the A record.
 3. **Configure:** `cp ops/tls-proxy.env.example runtime/tls-proxy.env && chmod 600 runtime/tls-proxy.env`, then set `GT_PROXY_HOST=0.0.0.0`. The port stays 3019; no root is needed.
 4. **Open TCP 3019** inbound if the cloud firewall or security group blocks it. Its current state is unknown.
@@ -64,11 +69,12 @@ Local test (`test/api/tls-proxy.test.js`, loopback ephemeral ports, temp self-si
 
 **Rollback:** stop and disable the unit, remove the A record. The quick-tunnel preview is unaffected.
 
-## Renewal — not automated
+## Renewal — not automated or verified today
 
-- Let's Encrypt certificates last 90 days. DNS-01 renewal needs a **new TXT record each time**.
-- With no DNS API access granted (the user's answer on host renewal access: none), renewal is a **manual step every ~60–80 days:** issue, add the TXT, place the files, `systemctl --user reload gym-together-tls-proxy`.
-- If it's missed, the backend stops working when the certificate expires. **No automatic renewal is claimed.** Automating it would need a scoped DNS credential for that one record, which is a separate user decision.
+- **Certificate lifetime is changing.** As of October 2026, Let's Encrypt's default (classic) profile issues 90-day certificates. Let's Encrypt has announced this becomes **64 days from 10 February 2027**, with **45 days** planned for 2028 (<https://letsencrypt.org/2026/10/07/64-day-certs>). So don't plan around a fixed manual interval.
+- **Recommended:** standard ACME renewal, ideally guided by ACME Renewal Information (ARI), running automatically with a DNS credential scoped to this record once one is authorized. Until then, check the actual certificate's `notAfter` and profile (`openssl x509 -noout -enddate -in runtime/tls/fullchain.pem`) and renew **before it expires**: re-run DNS-01 with a fresh TXT record, place the files, then `systemctl --user reload gym-together-tls-proxy`.
+- **If renewal is missed,** the backend stops working when the certificate expires.
+- **Not claimed:** automatic DNS-based renewal is neither implemented nor verified, and no renewal schedule or free-quota guarantee is given. (The user said the host itself needs no renewal; that says nothing about certificate renewal or DNS access.)
 
 ## Security notes
 
