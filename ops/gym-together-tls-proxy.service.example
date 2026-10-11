@@ -1,0 +1,24 @@
+# Example systemd *user* unit for the HTTPS front of the app (PREPARED, not
+# installed). Install only after the DNS record, certificate and firewall
+# opening are approved — see docs/STABLE-BACKEND.md.
+#   cp ops/gym-together-tls-proxy.service.example ~/.config/systemd/user/gym-together-tls-proxy.service
+#   systemctl --user daemon-reload && systemctl --user enable --now gym-together-tls-proxy
+# After renewing the certificate files:  systemctl --user reload gym-together-tls-proxy
+[Unit]
+Description=Gym Together HTTPS front (/api only → 127.0.0.1:3017)
+After=network-online.target gym-together.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/.openclaw/workspace/gym-together
+EnvironmentFile=/home/ubuntu/.openclaw/workspace/gym-together/runtime/tls-proxy.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node ops/tls-proxy.js
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -24,3 +24,16 @@ test('every assignment in the env example is shell-safe', () => {
   }
   assert.doesNotThrow(() => execFileSync('bash', ['-n', 'scripts/run.sh']));
 });
+
+test('TLS proxy env example is plain KEY=VALUE, loopback by default, and has no secrets', () => {
+  const lines = fs.readFileSync('ops/tls-proxy.env.example', 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#'));
+  const env = Object.fromEntries(lines.map((l) => {
+    const m = /^([A-Z_][A-Z0-9_]*)=([^\s'"$`;&|<>()]*)$/.exec(l);
+    assert.ok(m, `not a plain assignment: ${l}`);
+    return [m[1], m[2]];
+  }));
+  assert.equal(env.GT_PROXY_HOST, '127.0.0.1', 'no public bind by default');
+  assert.equal(env.GT_PROXY_TARGET_PORT, '3017');
+  assert.match(env.GT_PROXY_KEY, /^runtime\/tls\//);
+  assert.ok(!Object.keys(env).some((k) => /TOKEN|SECRET|PASSWORD|API_KEY/.test(k)));
+});
