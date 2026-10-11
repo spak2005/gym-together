@@ -52,17 +52,17 @@ Example systemd **user** units are in `ops/`:
 
 The build itself installs nothing. Health check: `curl -s http://127.0.0.1:3017/api/health` → `{"ok":true}`.
 
-### Private HTTPS on the tailnet (candidate, not applied by the build)
+### Public HTTPS: Vercel front end + this server as the backend
 
-Ports 443/8443/8444/8445 are already used by other services and must stay as they are. To add the app on **8446** only:
+The phones use an ordinary HTTPS address; there's no VPN or tailnet. Vercel serves the static app and proxies `/api/*` to this server, which keeps all the data, photos, push outbox and the vision model. Nothing user-related is stored on Vercel.
 
 ```bash
-tailscale serve --bg --https=8446 http://127.0.0.1:3017     # adds 8446; leaves other ports alone
-# set GT_PUBLIC_ORIGIN=https://<node>.<tailnet>.ts.net:8446 in runtime/gym-together.env, then restart the app
-tailscale serve --https=8446 off                              # removes only this route
+GT_BACKEND_ORIGIN=https://<backend-https-origin> node scripts/build-vercel.js   # → dist/vercel/
+# deploy dist/vercel as a static project, then on this server:
+#   GT_PUBLIC_ORIGIN=https://<vercel-deployment-url>  in runtime/gym-together.env, restart the app
 ```
 
-This is tailnet-only (no Funnel or public exposure). Both phones need tailnet access to reach it, and sign-in is still required.
+Today the backend origin can only be a **temporary** Cloudflare quick tunnel (`ops/quick-tunnel.sh`). Its URL changes on every restart, so it's for review only. A stable backend address (e.g. a named Cloudflare tunnel with a domain) is a pending user decision. Details, limits and the checklist after each deploy are in `docs/DEPLOYMENT.md`.
 
 ## Using the app
 
@@ -76,7 +76,7 @@ This is tailnet-only (no Funnel or public exposure). Both phones need tailnet ac
    - **Photograph food** (camera) or **Choose photo** (library). The photo is re-encoded in the browser and again on the server, with location and other metadata removed.
    - If photo estimates are enabled (experimental), say **how much you ate** — a count ("2 eggs", "one slice") or grams ("about 200 g of rice") — then tap **Estimate from photo**. The model recognises the food, but it can't measure amounts from a photo, so without an amount it asks for one. Adding how it was cooked or anything hidden (oil, sauces) helps.
    - For 34 common foods (fruit, eggs, rice, bread, pizza, chicken, fries, beans and others), calories and protein come from cited **USDA FoodData Central** values × your amount. For a count, it uses USDA's standard piece weight (e.g. a medium banana is 118 g). Anything else is shown as *the model's own guess* and can be well off.
-   - The estimate lists each item with its amount and source and gives a rough range, then fills in the fields for you to correct. Non-food photos, missing amounts and foods it can't judge get a question, not numbers.
+   - The estimate lists each item with its amount and source and gives a rough range, then fills in the fields for you to correct. Non-food photos, missing amounts, foods it can't judge, prepared versions of a tabled food (breaded, fried, creamy, in sauce…), and one amount that could belong to several foods all get a short question, not numbers. **Enter manually** is always available.
    - On this server an estimate takes about 35–60 s, sometimes over 2 minutes. You can tap **Stop waiting** at any time.
    - **Enter manually** works the same way without a photo. **Recent** fills the form from a past meal.
    - Nothing counts until you tap **Log meal** and the server confirms it. Double taps and retries never log twice.
@@ -118,7 +118,7 @@ npm run test:live-vision                  # API-level live checks: food, non-foo
 node scripts/fetch-eval-photos.js && node test/live/vision-eval.js   # estimate-quality evaluation (public photos, USDA references)
 ```
 
-See `docs/BUILD-REPORT.md` for the actual results and what remains unverified (real push to a phone, the private HTTPS route, and the buddy's network access).
+See `docs/BUILD-REPORT.md` for the actual results and what remains unverified (real push to a phone, a stable public deployment, and estimate usefulness on real meals).
 
 ## Known limitations
 
