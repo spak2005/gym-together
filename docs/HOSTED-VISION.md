@@ -1,10 +1,15 @@
-# Hosted photo estimates (GPT-4o mini): prepared, off
+# Hosted photo estimates (GPT-4o mini)
 
-Status: **prepared and off.** Production still uses the on-server Qwen3-VL 2B
-model (`GT_VISION_PROVIDER=openai-compatible`). No paid request has been made
-by this app. Switching providers waits until the bounded evaluation below has
-been run and checked, and until credited access with suitable limits has been
-confirmed on the provider account.
+Status:
+- **Release authorised.** The owner authorised a live release (round 13).
+  The operator restarted the production service with
+  `GT_VISION_PROVIDER=openai` on 2026-10-11 at 20:42:56 UTC. The startup log
+  reads: "hosted provider gpt-4o-mini: key from dotenv (OPENAI_API_KEY), app
+  budget $0.1/day, 10 estimates/person/day".
+- **App limits:** $0.10 per day in total and 10 estimates per person per
+  day. These are this app's own limits, not a provider-account cap; the
+  account's balance and cap have not been verified.
+- **Rollback:** see below.
 
 ## Why
 
@@ -20,8 +25,14 @@ yet**; the evaluation below records it.
   `store: false`. It sends no tools and no web search, and it never retries.
 - The photo is shrunk to at most 512 px. At `detail: high` this costs 8,500
   image tokens (the 2,833 base plus one 5,667 tile); at `low` it is 2,833.
-  Output is capped by `max_completion_tokens` (350 by default). The timeout
-  is 20 s.
+  Output is capped by `max_completion_tokens` (350 by default).
+- **Timeout:** 20 s covers the whole exchange: connecting, the response
+  headers **and reading the body**.
+  - A provider that sends headers and then stalls still ends as `timeout`
+    (counted, since it may be charged).
+  - Bodies over 256 KB are refused.
+  - The body read stops on cancel or timeout even if the stream ignores the
+    abort signal. Before round 13 only the headers were bounded.
   - Is 350 enough? The schema allows at most 4 items. The largest real
     answer from the local model (36 saved outputs, 4 items, a 200-character
     description) is about 297 pre-tokens. A schema-bounded worst case is
@@ -45,10 +56,27 @@ yet**; the evaluation below records it.
   - Throughout, the app shows "enter the numbers yourself", and manual logging
     always works.
 - **Key handling:** the key is never in config files, source, the frontend or
-  logs. `GT_VISION_API_KEY_ENV` holds only the *name* of an environment
-  variable, which the operator's secure mechanism sets. The key is read per
-  request and is never logged or returned. A key file path
-  (`GT_VISION_API_KEY_FILE`) also works.
+  logs. It is read per request and never logged or returned. There are three
+  ways to supply it; exactly one may be used:
+  - **Named variable:** `GT_VISION_API_KEY_ENV` holds only the *name* of an
+    environment variable that the operator's environment sets.
+  - **Existing dotenv file (`server/key-source.js`):**
+    `GT_VISION_API_KEY_DOTENV` holds the absolute path of an existing,
+    operator-managed dotenv file.
+    - At startup the file must be a regular file (not a symlink), owned by
+      the service user, with no group or other permissions, in a private
+      directory.
+    - It is parsed with Node's built-in dotenv parser (`util.parseEnv`, the
+      one behind `--env-file`). **Only** the named variable is put into the
+      process environment.
+    - Nothing is copied or written, and the file is never changed.
+    - Errors name the path and the variable, never contents.
+    - If the variable is already set in the environment, the file is not
+      read.
+  - **Key file:** a path in `GT_VISION_API_KEY_FILE`.
+  - **Exclusivity:** setting a key file together with a variable name stops
+    startup. This keeps the local model's key from ever being sent to the
+    provider.
 
 ## App budget (`server/vision-budget.js`)
 
@@ -111,8 +139,8 @@ There are two modes:
   re-encoding as an upload.
   - There is no local HTTP hop. Provider traffic still uses the environment's
     normal egress path; nothing is bypassed.
-  - Latency is `adapterMs` (resize, request, response) and `providerMs` (the
-    provider round trip). This is **not** full-app latency.
+  - Latency is `adapterMs` (resize, request, whole response) and `headersMs`
+    (until the provider's response headers). This is **not** full-app latency.
   - Each row also records the HTTP status, `usage`, `finishReason` and the
     provider's model id.
 
@@ -151,19 +179,80 @@ What to check before enabling:
 - mixed plates either itemized or answered with a clarification question;
 - the counted total is below $0.05.
 
-## Enable (only after the evaluation is verified)
+## Production full-app verification (coordinator, after enabling)
 
-1. Merge `ops/hosted-vision.env.example` into the service env file and set
-   `GT_VISION_PROVIDER=openai`.
-2. Make sure the secure mechanism provides the key variable to the service.
-3. Restart the `gym-together` service. With no budget or no key source it
-   refuses to start rather than run without limits.
-4. Check `GET /api/me` → `vision.label` = "OpenAI gpt-4o-mini". Then run one
-   public-photo estimate.
+`test/live/production-verify.js` goes through the public camera-first URL the
+way a browser does:
+- it registers a **new synthetic account** with manual targets;
+- it uses only the public Commons fixtures, **egg and fries (a mixed meal)
+  first**, then banana, then breaded chicken;
+- it starts each estimate asynchronously, polls every 3 s, logs the meal with
+  the estimate's numbers, then deletes it (and its photo).
+
+Before spending anything it checks, for free, that the front end is the
+camera-first build (`start_url` `/#/log`) and that `/api/me` reports the
+hosted provider.
+
+Limits:
+- **3 requests per run, at most 6 in total** across runs, in its own ledger
+  (`runtime/test/vision-eval/production-verify.db`). The direct-adapter
+  ledger (`hosted-eval.db`) is separate and is not touched.
+- Each request is counted at worst case ($0.00171) against $0.05.
+- The production $0.10/day and 10-per-person limits still apply.
+- No retries; it stops at the first failure.
+
+What it records for each request:
+- upload time, end-to-end time (estimate start until the result is seen by
+  polling) and the number of polls;
+- the outcome and the itemized result;
+- whether the meal was logged and deleted;
+- `estimatesLeftToday` before and after, so the server's own count of this
+  run's requests can be compared with the harness's.
+
+It never touches real accounts or personal photos, and it never claims
+anything about phone push.
+
+```
+GT_VERIFY_CONFIRM=1 GT_VERIFY_ORIGIN=https://<camera-first URL> node test/live/production-verify.js     # --max=1..3
+# restart the gym-together service, then (free, same UTC day):
+GT_VERIFY_CONFIRM=1 node test/live/production-verify.js --after-restart
+```
+
+The restart check reuses the synthetic session, which is saved privately at
+mode 600. It confirms that the per-person count survived the restart, then
+signs out and deletes the saved session.
+
+## Enable
+
+1. In the service env file (`runtime/gym-together.env`, mode 600), set:
+   - `GT_VISION_PROVIDER=openai`
+   - `GT_VISION_API_KEY_FILE=''`
+   - `GT_VISION_API_KEY_ENV=OPENAI_API_KEY`
+   - `GT_VISION_API_KEY_DOTENV=/home/ubuntu/.openclaw/.env`
+   - `GT_VISION_DAILY_BUDGET_USD=0.10`
+   - `GT_VISION_PER_USER_DAILY=10`
+   - the rest as in `ops/hosted-vision.env.example`.
+2. Restart: `systemctl --user restart gym-together`. With an unsafe key
+   source, both key sources set, no budget, or a missing key, it refuses to
+   start; systemd shows the failure.
+3. Check the journal for `hosted provider gpt-4o-mini: key from dotenv
+   (OPENAI_API_KEY), app budget $0.1/day, 10 estimates/person/day`, and that
+   `GET /api/me` reports `vision.label` "OpenAI gpt-4o-mini" with
+   `estimatesLeftToday`.
+4. Run the production verification above.
 
 ## Roll back
 
-Set `GT_VISION_PROVIDER=openai-compatible` again, keeping the local model's
-settings in the env file, and restart `gym-together`. The local
-`gym-together-vision` service is not touched by any of this.
-`vision_spend` rows stay as an audit trail, and nothing else changes.
+In `runtime/gym-together.env`, restore the local model:
+- `GT_VISION_PROVIDER=openai-compatible`
+- `GT_VISION_BASE_URL=http://127.0.0.1:3018/v1`
+- `GT_VISION_MODEL=gym-local-vision`
+- `GT_VISION_API_KEY_FILE=runtime/vision/api-key`
+- `GT_VISION_TIMEOUT_MS=150000`
+- `GT_VISION_LABEL='on-server Qwen3-VL 2B'`
+- `GT_VISION_TYPICAL_SECONDS=40`
+- comment out `GT_VISION_API_KEY_ENV` and `GT_VISION_API_KEY_DOTENV`.
+
+Then restart `gym-together`. The local `gym-together-vision` service is not
+touched by any of this. `vision_spend` rows stay as an audit trail, and
+nothing else changes.
