@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import sharp from 'sharp';
 import { ESTIMATE_SCHEMA, SYSTEM_PROMPT, VisionError, contextText, validateEstimate } from './vision.js';
+import { loadKeyFromDotenv } from './key-source.js';
 
 const MAX_ACTIVE = 3;
 const MAX_WAITING = 6;
@@ -44,14 +45,20 @@ export function strictSchema(schema = ESTIMATE_SCHEMA) {
   return walk(schema);
 }
 
-export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now, budget = null } = {}) {
+export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now, budget = null, env = process.env } = {}) {
   const v = config.vision;
   if (!/^https:\/\//.test(v.baseUrl) || !v.model) throw new Error('Hosted vision needs an https GT_VISION_BASE_URL and GT_VISION_MODEL.');
   if (!budget) throw new Error('Hosted vision is refused without an app budget (GT_VISION_DAILY_BUDGET_USD, GT_VISION_PER_USER_DAILY).');
   if (!v.apiKeyFile && !v.apiKeyEnv) throw new Error('Hosted vision needs GT_VISION_API_KEY_FILE or GT_VISION_API_KEY_ENV (a variable name).');
+  if (v.apiKeyEnv && !/^[A-Z][A-Z0-9_]{0,63}$/.test(v.apiKeyEnv)) throw new Error('GT_VISION_API_KEY_ENV must be a variable name like OPENAI_API_KEY.');
+  if (v.apiKeyDotenv && !v.apiKeyEnv) throw new Error('GT_VISION_API_KEY_DOTENV needs GT_VISION_API_KEY_ENV (which variable to load).');
+  // One key source only, so a leftover local-model key file is never sent to the provider.
+  if (v.apiKeyFile && (v.apiKeyEnv || v.apiKeyDotenv)) throw new Error('Hosted vision: set GT_VISION_API_KEY_FILE or GT_VISION_API_KEY_ENV, not both (remove the local model\'s key file setting).');
+  // Startup-time resolution of an existing dotenv reference: only the named key, never logged.
+  const keySource = v.apiKeyFile ? 'file' : v.apiKeyDotenv ? loadKeyFromDotenv({ file: v.apiKeyDotenv, name: v.apiKeyEnv, env }).source : 'environment';
   const endpoint = v.baseUrl.replace(/\/$/, '') + '/chat/completions';
   const label = v.label || v.model;
-  const apiKey = () => (v.apiKeyFile ? fs.readFileSync(v.apiKeyFile, 'utf8').trim() : String(process.env[v.apiKeyEnv] || '').trim());
+  const apiKey = () => (v.apiKeyFile ? fs.readFileSync(v.apiKeyFile, 'utf8').trim() : String(env[v.apiKeyEnv] || '').trim());
   const schema = strictSchema();
 
   let pausedUntil = 0;
@@ -192,6 +199,7 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
 
   return {
     hosted: true,
+    keySource, // 'file' | 'dotenv' | 'environment' (never the value)
     budget,
     status: () => (clock() < pausedUntil
       ? { available: false, code: 'unreachable', reason: pauseReason }

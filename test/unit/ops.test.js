@@ -48,6 +48,6 @@ test('hosted-vision env template is off, sources cleanly, names the key variable
   const { loadConfig } = await import('../../server/config.js');
   const env = Object.fromEntries(text.split('\n').filter((l) => /^GT_/.test(l)).map((l) => l.split(/=(.*)/s).slice(0, 2)).map(([k, v]) => [k, v.replace(/^'|'$/g, '')]));
   const v = loadConfig({ ...env, GT_VISION_PROVIDER: 'openai' }).vision;
-  assert.deepEqual([v.model, v.timeoutMs, v.dailyBudgetUsd, v.perUserDaily, v.maxOutputTokens, v.apiKeyEnv], ['gpt-4o-mini', 20000, 0.5, 20, 350, 'OPENAI_API_KEY']);
+  assert.deepEqual([v.model, v.timeoutMs, v.dailyBudgetUsd, v.perUserDaily, v.maxOutputTokens, v.apiKeyEnv, v.apiKeyFile, v.apiKeyDotenv], ['gpt-4o-mini', 20000, 0.1, 10, 350, 'OPENAI_API_KEY', '', '/home/ubuntu/.openclaw/.env']);
   assert.equal(loadConfig(env).vision.provider !== 'openai', true, 'template alone leaves the hosted provider off');
 });

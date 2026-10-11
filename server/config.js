@@ -83,7 +83,10 @@ export function loadConfig(env = process.env, overrides = {}) {
       debugRaw: env.GT_VISION_DEBUG_RAW === '1' && env.NODE_ENV !== 'production',
       // Hosted provider (GT_VISION_PROVIDER=openai) only. The key is never in
       // config: a file path, or the NAME of an env var set by a secure mechanism.
-      apiKeyEnv: /^[A-Z][A-Z0-9_]{0,63}$/.test(env.GT_VISION_API_KEY_ENV || '') ? env.GT_VISION_API_KEY_ENV : '',
+      apiKeyEnv: (env.GT_VISION_API_KEY_ENV || '').trim(), // validated by the hosted adapter
+      // Optional: absolute path of an EXISTING operator-managed dotenv file from
+      // which only GT_VISION_API_KEY_ENV is loaded at startup (server/key-source.js).
+      apiKeyDotenv: (env.GT_VISION_API_KEY_DOTENV || '').trim(),
       imageDetail: env.GT_VISION_IMAGE_DETAIL === 'low' ? 'low' : 'high',
       maxOutputTokens: int(env.GT_VISION_MAX_OUTPUT_TOKENS, 350),
       dailyBudgetUsd: Number(env.GT_VISION_DAILY_BUDGET_USD) > 0 ? Number(env.GT_VISION_DAILY_BUDGET_USD) : 0,

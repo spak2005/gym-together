@@ -125,6 +125,14 @@ test('an answer cut off by the output cap is "truncated", still billed, and not 
   assert.deepEqual(rows(db), [{ status: 'settled', reserved_micro: 1710, actual_micro: Math.ceil(9000 * 0.15 + 350 * 0.6) }]);
 });
 
+test('key sources: one only (a leftover local key file is refused), names validated', () => {
+  const b = budgetFor(memDb());
+  assert.throws(() => createHostedVision(cfg({ apiKeyFile: '/tmp/local-model-key' }), { budget: b }), /not both/);
+  assert.throws(() => createHostedVision(cfg({ apiKeyEnv: 'lower-case' }), { budget: b }), /variable name/);
+  assert.throws(() => createHostedVision(cfg({ apiKeyEnv: '', apiKeyDotenv: '/x/.env' }), { budget: b }), /API_KEY/);
+  assert.equal(createHostedVision(cfg(), { budget: b }).keySource, 'environment');
+});
+
 test('daily app budget and per-account limit are enforced before sending', async () => {
   const db = memDb();
   let calls = 0;
