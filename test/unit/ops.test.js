@@ -37,3 +37,17 @@ test('TLS proxy env example is plain KEY=VALUE, loopback by default, and has no 
   assert.match(env.GT_PROXY_KEY, /^runtime\/tls\//);
   assert.ok(!Object.keys(env).some((k) => /TOKEN|SECRET|PASSWORD|API_KEY/.test(k)));
 });
+
+test('hosted-vision env template is off, sources cleanly, names the key variable but holds no key', async () => {
+  const file = 'ops/hosted-vision.env.example';
+  const r = spawnSync('bash', ['-euc', 'set -a; . "$1"; set +a; printf "%s\\n" "${GT_VISION_PROVIDER-unset}" "$GT_VISION_LABEL" "$GT_VISION_API_KEY_ENV"', '_', file], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.trim().split('\n'), ['unset', 'OpenAI gpt-4o-mini', 'OPENAI_API_KEY']);
+  const text = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(text, /sk-[A-Za-z0-9_-]{10,}|^OPENAI_API_KEY=|Bearer /m, 'no key material');
+  const { loadConfig } = await import('../../server/config.js');
+  const env = Object.fromEntries(text.split('\n').filter((l) => /^GT_/.test(l)).map((l) => l.split(/=(.*)/s).slice(0, 2)).map(([k, v]) => [k, v.replace(/^'|'$/g, '')]));
+  const v = loadConfig({ ...env, GT_VISION_PROVIDER: 'openai' }).vision;
+  assert.deepEqual([v.model, v.timeoutMs, v.dailyBudgetUsd, v.perUserDaily, v.maxOutputTokens, v.apiKeyEnv], ['gpt-4o-mini', 20000, 0.5, 20, 350, 'OPENAI_API_KEY']);
+  assert.equal(loadConfig(env).vision.provider !== 'openai', true, 'template alone leaves the hosted provider off');
+});

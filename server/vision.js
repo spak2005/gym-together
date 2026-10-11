@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import sharp from 'sharp';
 import { FOOD_KEYS, FOOD_SOURCE, findFood, preparationConflict } from './foods.js';
+import { createHostedVision } from './vision-hosted.js';
 
 export class VisionError extends Error {
   constructor(code, message) {
@@ -52,7 +53,7 @@ export const ESTIMATE_SCHEMA = {
   required: ['visible', 'is_food', 'items', 'added_fat_or_sauce_likely'],
 };
 
-const SYSTEM_PROMPT = `You identify food in a photo for a personal food diary. Do not calculate totals.
+export const SYSTEM_PROMPT = `You identify food in a photo for a personal food diary. Do not calculate totals.
 Describe what is visible in "visible". Set "is_food" true if anything edible is shown.
 List each distinct food in "items" (at most 4). For each item:
 - "name": short name of the food as prepared.
@@ -65,8 +66,11 @@ Set "added_fat_or_sauce_likely" true if oil, butter, dressing or sauce probably 
 
 const UNAVAILABLE = 'No photo-estimate provider is configured on this server yet. Log meals by entering calories and protein yourself.';
 
-export function createVision(config, { fetchImpl = fetch, clock = Date.now } = {}) {
+export function createVision(config, { fetchImpl = fetch, clock = Date.now, budget = null } = {}) {
   const v = config.vision;
+  // Hosted provider (OpenAI GPT-4o mini): separate adapter with bounded
+  // parallelism, no retries and an app-side spending budget. OFF by default.
+  if (v.provider === 'openai') return createHostedVision(config, { fetchImpl, clock, budget });
   if (v.provider === 'disabled' || !v.provider) {
     return {
       status: () => ({ available: false, code: 'disabled', reason: UNAVAILABLE }),
@@ -167,7 +171,7 @@ export function createVision(config, { fetchImpl = fetch, clock = Date.now } = {
   };
 }
 
-function contextText(ctx = {}) {
+export function contextText(ctx = {}) {
   const lines = ['Estimate this meal.'];
   if (ctx.portion) lines.push(`Portion eaten (user): ${ctx.portion}`);
   if (ctx.preparation) lines.push(`Preparation (user): ${ctx.preparation}`);

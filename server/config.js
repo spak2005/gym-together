@@ -81,6 +81,16 @@ export function loadConfig(env = process.env, overrides = {}) {
       typicalSeconds: int(env.GT_VISION_TYPICAL_SECONDS, 0),
       // Raw model output is for local evaluation only and never in production.
       debugRaw: env.GT_VISION_DEBUG_RAW === '1' && env.NODE_ENV !== 'production',
+      // Hosted provider (GT_VISION_PROVIDER=openai) only. The key is never in
+      // config: a file path, or the NAME of an env var set by a secure mechanism.
+      apiKeyEnv: /^[A-Z][A-Z0-9_]{0,63}$/.test(env.GT_VISION_API_KEY_ENV || '') ? env.GT_VISION_API_KEY_ENV : '',
+      imageDetail: env.GT_VISION_IMAGE_DETAIL === 'low' ? 'low' : 'high',
+      maxOutputTokens: int(env.GT_VISION_MAX_OUTPUT_TOKENS, 350),
+      dailyBudgetUsd: Number(env.GT_VISION_DAILY_BUDGET_USD) > 0 ? Number(env.GT_VISION_DAILY_BUDGET_USD) : 0,
+      perUserDaily: int(env.GT_VISION_PER_USER_DAILY, 20),
+      // USD per million tokens (gpt-4o-mini list prices checked 2026-10-11).
+      priceInputPerM: Number(env.GT_VISION_PRICE_INPUT_PER_M) > 0 ? Number(env.GT_VISION_PRICE_INPUT_PER_M) : 0.15,
+      priceOutputPerM: Number(env.GT_VISION_PRICE_OUTPUT_PER_M) > 0 ? Number(env.GT_VISION_PRICE_OUTPUT_PER_M) : 0.6,
     },
     trustProxy: env.GT_TRUST_PROXY === '1',
     ...overrides,

@@ -6,6 +6,7 @@ import { ensurePrivateDirs } from './config.js';
 import { HttpError, Reply, Router, baseHeaders, checkSameOrigin, parseCookies, readJson, sendJson, serveStatic } from './http.js';
 import { RateLimiter, lookupSession, sessionCookie } from './auth.js';
 import { createVision } from './vision.js';
+import { createBudget } from './vision-budget.js';
 import { createWebPushTransport, loadOrCreateVapid } from './push.js';
 import { createDispatcher } from './outbox.js';
 import { runCleanup } from './cleanup.js';
@@ -14,6 +15,26 @@ import * as meals from './routes/meals.js';
 import * as social from './routes/social.js';
 import * as notify from './routes/notify.js';
 
+// Worst-case cost of one hosted estimate, reserved before sending: image
+// tokens for a <= 512 px photo (high detail = base 2833 + one 5667 tile; low
+// = base only, per the official images-vision table), a text allowance, and
+// the output cap.
+export function worstCaseMicro(v) {
+  const imageTokens = v.imageDetail === 'low' ? 2833 : 2833 + 5667;
+  const inputTokens = imageTokens + 1500;
+  return Math.ceil(inputTokens * v.priceInputPerM + v.maxOutputTokens * v.priceOutputPerM);
+}
+
+function hostedBudget(db, v, clock) {
+  return createBudget(db, {
+    dailyUsd: v.dailyBudgetUsd,
+    perUserDaily: v.perUserDaily,
+    reserveMicro: worstCaseMicro(v),
+    prices: { inputPerM: v.priceInputPerM, outputPerM: v.priceOutputPerM },
+    clock,
+  });
+}
+
 export function createApp(config, deps = {}) {
   ensurePrivateDirs(config);
   const db = deps.db ?? openDatabase(config.dbPath);
@@ -21,7 +42,7 @@ export function createApp(config, deps = {}) {
   const log = deps.log ?? ((msg) => console.log(`[gym-together] ${msg}`));
   const vapid = loadOrCreateVapid(config);
   const transport = deps.transport ?? createWebPushTransport(config, vapid);
-  const vision = deps.vision ?? createVision(config);
+  const vision = deps.vision ?? createVision(config, { budget: config.vision.provider === 'openai' ? hostedBudget(db, config.vision, clock) : null });
   const dispatcher = createDispatcher({ db, transport, clock, log });
 
   const ctx = {

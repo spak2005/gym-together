@@ -198,6 +198,23 @@ const MIGRATIONS = [
   ) STRICT;
   CREATE INDEX outbox_due ON outbox(status, next_attempt_at);
   `,
+  // 2: app-side spending ledger for a hosted photo-estimate provider. One row
+  // per paid request: a worst-case reservation, later settled with the actual
+  // usage, released when the provider surely did not charge, or left counted
+  // when the outcome is unknown (timeouts, network errors).
+  `
+  CREATE TABLE vision_spend (
+    id INTEGER PRIMARY KEY,
+    day TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    reserved_micro INTEGER NOT NULL,
+    actual_micro INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('reserved','settled','released','unknown')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX vision_spend_day ON vision_spend(day, user_id);
+  `,
 ];
 
 export function openDatabase(file) {

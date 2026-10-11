@@ -140,7 +140,7 @@ export function register(router, ctx) {
     const controller = new AbortController();
     const promise = (async () => {
       try {
-        const estimate = await vision.estimate({ jpeg, context, signal: controller.signal });
+        const estimate = await vision.estimate({ jpeg, context, signal: controller.signal, userId: user });
         const r = db.prepare("UPDATE drafts SET estimate_status = ?, estimate_json = ?, estimate_error = NULL, context_json = ? WHERE id = ? AND user_id = ? AND status = 'open'")
           .run(estimate.status, JSON.stringify(estimate), JSON.stringify(context), d.id, user);
         return { written: r.changes === 1 };
@@ -201,7 +201,7 @@ export function register(router, ctx) {
     if (!now) throw new HttpError(409, 'draft_gone', DRAFT_GONE);
     if (result.error) {
       if (result.error.code === 'cancelled') throw new HttpError(409, 'estimate_cancelled', 'The estimate was cancelled. Try again or enter the numbers yourself.');
-      throw new HttpError(502, `vision_${result.error.code}`, result.error.message);
+      throw new HttpError(result.error.code === 'budget' ? 429 : 502, `vision_${result.error.code}`, result.error.message);
     }
     return { draft: draftView(now, jobs.has(now.id)) };
   });
