@@ -1,0 +1,23 @@
+# Example systemd *user* unit for the project-local photo-estimate server
+# (llama.cpp + Qwen3-VL 2B, loopback only, CPU-bounded). Not installed by the
+# build; mirrors the coordinator's verified launch. The key is read from a
+# file and never appears on the command line.
+[Unit]
+Description=Gym Together local vision (llama.cpp, loopback)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/.openclaw/workspace/gym-together/runtime/vision
+ExecStart=/home/ubuntu/.openclaw/workspace/gym-together/runtime/vision/bin/llama-b11429/llama-server \
+  --model Qwen3VL-2B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf \
+  --host 127.0.0.1 --port 3018 --threads 2 --threads-batch 2 --ctx-size 2048 --parallel 1 \
+  --image-max-tokens 256 --n-predict 512 --no-mmproj-offload --no-webui \
+  --alias gym-local-vision --api-key-file api-key
+Restart=on-failure
+RestartSec=10
+UMask=0077
+Nice=10
+
+[Install]
+WantedBy=default.target

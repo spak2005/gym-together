@@ -23,7 +23,15 @@ function check(name, fn) {
   );
 }
 
-const srv = await startServer({ env: { GT_TRUST_PROXY: '0' }, startBackground: true });
+// GT_E2E_LIVE_VISION=1 also drives a real estimate through the project-local
+// vision server (public sample image only); otherwise vision is disabled.
+const LIVE = process.env.GT_E2E_LIVE_VISION === '1';
+const SAMPLE = path.join(ROOT, 'runtime/vision/sample-candy.jpg');
+const visionEnv = LIVE ? {
+  GT_VISION_PROVIDER: 'openai-compatible', GT_VISION_BASE_URL: 'http://127.0.0.1:3018/v1', GT_VISION_MODEL: 'gym-local-vision',
+  GT_VISION_API_KEY_FILE: 'runtime/vision/api-key', GT_VISION_TIMEOUT_MS: '180000', GT_VISION_TYPICAL_SECONDS: '40', GT_VISION_LABEL: 'on-server Qwen3-VL 2B',
+} : {};
+const srv = await startServer({ env: { GT_TRUST_PROXY: '0', ...visionEnv }, startBackground: true });
 const base = srv.origin;
 const browser = await chromium.launch();
 const externalRequests = [];
@@ -167,13 +175,14 @@ try {
     return a11y;
   });
 
-  await check('A photo flow: EXIF-rotated JPEG uploads, vision disabled state shown, manual confirm', async () => {
+  await check(`A photo flow: EXIF-rotated JPEG uploads, ${LIVE ? 'estimate offered but not required' : 'vision disabled state shown'}, manual confirm`, async () => {
     const p = A.page;
     const chooser = p.waitForEvent('filechooser');
     await p.getByRole('button', { name: 'Choose photo' }).click();
     await (await chooser).setFiles(mealFile);
     await p.waitForURL(/#\/log/);
-    await p.getByText('Photo estimates aren’t set up yet').waitFor();
+    if (LIVE) await p.getByRole('button', { name: 'Estimate from photo' }).waitFor();
+    else await p.getByText('Photo estimates aren’t set up yet').waitFor();
     await p.getByLabel('What did you eat?').fill('Synthetic rice bowl');
     await p.getByLabel('Calories').fill('1950');
     await p.getByLabel('Protein').fill('90');
@@ -194,16 +203,44 @@ try {
     return `celebration toast: "${toast}"; stored photo ${dims.w}×${dims.h} (portrait after EXIF rotate), ${dims.cc}`;
   });
 
+  if (LIVE) {
+    await check('LIVE vision in browser: real on-server estimate fills editable fields; confirm logs it', async () => {
+      const p = A.page;
+      const chooser = p.waitForEvent('filechooser');
+      await p.getByRole('button', { name: 'Choose photo' }).click();
+      await (await chooser).setFiles(SAMPLE);
+      await p.waitForURL(/#\/log/);
+      await p.getByLabel('How much did you eat?').fill('a small handful');
+      const t = Date.now();
+      await p.getByRole('button', { name: 'Estimate from photo' }).click();
+      await p.getByText(/Estimating… \d+ s/).waitFor();
+      await p.screenshot({ path: path.join(SHOTS, '390-log-estimating.png') });
+      await p.locator('.estimate').waitFor({ timeout: 200_000 });
+      const secs = ((Date.now() - t) / 1000).toFixed(1);
+      assert.equal(await p.getByRole('button', { name: /Stop waiting/ }).count(), 0, 'stop button must hide once the estimate arrives');
+      const kcalVal = await p.getByLabel('Calories').inputValue();
+      assert.match(kcalVal, /^\d+$/);
+      await p.locator('.estimate').scrollIntoViewIfNeeded();
+      await shot(p, '390-log-estimate');
+      const a11y = await axe(p, 'log estimate');
+      await p.getByRole('button', { name: 'Log meal' }).click();
+      await p.waitForURL(/#\/today/);
+      return `estimate shown after ${secs}s, calories prefilled ${kcalVal}; ${a11y}`;
+    });
+  }
+
   await check('A edits a meal and totals follow', async () => {
     const p = A.page;
+    const before = Number((await p.locator('.big').first().innerText()).replace(/[^0-9]/g, ''));
     await p.getByRole('link', { name: /Synthetic oats/ }).click();
     await p.waitForURL(/#\/meal\//);
     await p.getByLabel('Calories').fill('600');
     await shot(p, '390-edit-meal');
     await p.getByRole('button', { name: 'Save changes' }).click();
     await p.waitForURL(/#\/today/);
-    await p.waitForFunction(() => document.querySelector('.big')?.textContent.includes('2,550'));
-    return 'total 600 + 1950 = 2,550 kcal shown';
+    const expected = (before - 50).toLocaleString('en-US');
+    await p.waitForFunction((x) => document.querySelector('.big')?.textContent.includes(x), expected);
+    return `total went from ${before.toLocaleString('en-US')} to ${expected} kcal after editing 650 → 600`;
   });
 
   await check('Trends: renders gaps vs logged, no overflow at 360px, axe', async () => {

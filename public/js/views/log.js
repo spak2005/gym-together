@@ -40,7 +40,7 @@ export async function render({ root, params, app, isCurrent }) {
   const presetDate = editing ? editing.localDate : params.date && params.date < today ? params.date : null;
   const photoFile = editing ? null : app.pending.photo;
   delete app.pending.photo;
-  const vision = app.me.vision;
+  let vision = app.me.vision;
   const requestId = newRequestId();
   let draft = null;
   let reuse = false;
@@ -84,7 +84,7 @@ export async function render({ root, params, app, isCurrent }) {
     if (!draft) return;
     if (!vision.available) {
       add(estimateBox, h('div', { class: 'notice' },
-        h('strong', null, 'Photo estimates aren’t set up yet. '),
+        h('strong', null, vision.code === 'disabled' ? 'Photo estimates aren’t set up yet. ' : 'Photo estimates aren’t available right now. '),
         'Enter what you ate below — your photo is kept with the meal so you can look back at it.'));
       return;
     }
@@ -95,34 +95,61 @@ export async function render({ root, params, app, isCurrent }) {
     const answer = input({ name: 'answer', maxlength: 200 });
     const status = h('p', { class: 'small muted', role: 'status' });
     const go = h('button', { type: 'button', class: 'btn block' }, draft.estimate ? 'Estimate again' : 'Estimate from photo');
+    const stop = h('button', { type: 'button', class: 'btn ghost block', hidden: true }, 'Stop waiting \u2014 I\u2019ll enter it myself');
+    let controller = null;
+    let ticker = null;
+    const finishWaiting = () => {
+      clearInterval(ticker);
+      controller = null;
+      stop.hidden = true;
+      go.disabled = false;
+    };
+    stop.addEventListener('click', () => {
+      controller?.abort();
+      finishWaiting();
+      status.textContent = 'Stopped waiting. Enter the numbers below.';
+      kcalIn.input.focus();
+    });
     go.addEventListener('click', async () => {
       go.disabled = true;
-      status.textContent = 'Estimating… this can take a little while.';
+      stop.hidden = false;
+      controller = new AbortController();
+      const started = Date.now();
+      const typical = vision.typicalSeconds ? ` Usually about ${vision.typicalSeconds} s on this server.` : '';
+      const tick = () => (status.textContent = `Estimating\u2026 ${Math.round((Date.now() - started) / 1000)} s.${typical}`);
+      tick();
+      ticker = setInterval(tick, 1000);
       try {
         const res = await api(`/api/drafts/${draft.id}/estimate`, {
           method: 'POST',
+          signal: controller.signal,
           body: { portion: portion.value, preparation: prep.value, ingredients: ingr.value, answer: answer.value },
         });
+        finishWaiting();
         draft = res.draft;
         if (draft.estimate?.status === 'ok') fill(draft.estimate);
         renderEstimate();
       } catch (e) {
-        status.textContent = `${e.message}`;
-        go.disabled = false;
+        if (e.name === 'AbortError') return;
+        finishWaiting();
+        status.textContent = e.message;
       }
     });
     const est = draft.estimate;
     add(estimateBox, h('div', { class: 'stack' },
       est?.status === 'ok'
         ? h('div', { class: 'estimate stack-sm', role: 'status' },
-          h('p', { class: 'eyebrow' }, `Estimate from photo${est.provider ? ` · ${est.provider}` : ''} — check before logging`),
+          h('p', { class: 'eyebrow' }, `Rough estimate from photo${est.provider ? ` · ${est.provider}` : ''} — check before logging`),
           h('p', null, h('strong', null, est.name), est.serving ? ` · ${est.serving}` : ''),
-          h('p', { class: 'num' }, `About ${kcal(est.kcal)} kcal (likely ${kcal(est.kcalLow)}–${kcal(est.kcalHigh)}) · ${grams(est.proteinG)} g protein`),
+          h('p', { class: 'num' }, `About ${kcal(est.kcal)} kcal (could be ${kcal(est.kcalLow)}–${kcal(est.kcalHigh)}) · ${grams(est.proteinG)} g protein`),
+          est.seen ? h('p', { class: 'small ink2' }, `It saw: ${est.seen}`) : null,
           est.assumptions?.length ? h('ul', { class: 'plain' }, est.assumptions.map((a) => h('li', null, a))) : null,
-          h('p', { class: 'small muted' }, 'Numbers are filled in below. Adjust them to what you actually ate.'))
+          h('p', { class: 'small muted' }, 'A small model made this guess from the photo, so it can be well off. The numbers are filled in below — change them to match what you actually ate.'))
         : null,
       est?.status === 'needs_clarification'
-        ? h('div', { class: 'notice stack-sm' }, h('p', null, est.question), field('Your answer', answer))
+        ? h('div', { class: 'notice stack-sm' }, h('p', null, est.question),
+          est.seen ? h('p', { class: 'small muted' }, `It saw: ${est.seen}`) : null,
+          field('Describe what you ate', answer))
         : null,
       draft.estimateStatus === 'failed' && draft.estimateError ? h('div', { class: 'form-error' }, draft.estimateError) : null,
       h('details', { class: 'disclosure', open: !est },
@@ -132,6 +159,7 @@ export async function render({ root, params, app, isCurrent }) {
           field('How was it cooked?', prep),
           field('Anything hidden?', ingr, { hint: 'Oils, butter, sauces or dressings aren’t visible in photos.' }))),
       go,
+      stop,
       status,
     ));
   }
@@ -148,6 +176,7 @@ export async function render({ root, params, app, isCurrent }) {
     try {
       const res = await api('/api/drafts', { method: 'POST', form });
       draft = res.draft;
+      vision = res.vision; // fresh availability from the server
       overlay.remove();
       renderEstimate();
     } catch (e) {

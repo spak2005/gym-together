@@ -1,0 +1,19 @@
+# Example systemd *user* unit (not installed by the build). To use:
+#   cp ops/gym-together.service.example ~/.config/systemd/user/gym-together.service
+#   systemctl --user daemon-reload && systemctl --user enable --now gym-together
+# Adjust WorkingDirectory if the project lives elsewhere.
+[Unit]
+Description=Gym Together (loopback app server)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/.openclaw/workspace/gym-together
+ExecStart=/home/ubuntu/.openclaw/workspace/gym-together/scripts/run.sh
+Restart=on-failure
+RestartSec=5
+UMask=0077
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target
