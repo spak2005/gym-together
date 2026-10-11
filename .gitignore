@@ -1,0 +1,17 @@
+node_modules/
+.env
+.env.*
+!.env.example
+runtime/
+data/
+uploads/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+.claude/
+logs/
+dist/
+coverage/
+playwright-report/
+test-results/
