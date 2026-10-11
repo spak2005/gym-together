@@ -27,12 +27,12 @@ function readContext(src) {
   };
 }
 
-function draftView(d) {
+function draftView(d, pending = false) {
   return {
     id: d.id,
     photoUrl: d.photo_id ? `/api/photos/${d.photo_id}` : null,
     context: JSON.parse(d.context_json),
-    estimateStatus: d.estimate_status,
+    estimateStatus: pending ? 'pending' : d.estimate_status,
     estimate: d.estimate_json ? JSON.parse(d.estimate_json) : null,
     estimateError: d.estimate_error,
   };
@@ -128,7 +128,53 @@ export function register(router, ctx) {
     return d;
   }
 
-  router.add('POST', '/api/drafts/:id/estimate', async ({ params, user, json }) => {
+  // Estimate jobs, one per draft (single process). Inference can take about a
+  // minute, during which the person may log the meal, discard the draft or
+  // stop waiting. Results are written only if the draft is still open and
+  // theirs; a consumed draft's late result is dropped. Repeated taps join the
+  // running job instead of queueing another expensive inference.
+  const jobs = new Map(); // draftId -> { user, controller, promise }
+  const DRAFT_GONE = 'This entry was already logged or discarded while the estimate was running. Nothing was changed.';
+
+  function startEstimate(d, user, context, jpeg) {
+    const controller = new AbortController();
+    const promise = (async () => {
+      try {
+        const estimate = await vision.estimate({ jpeg, context, signal: controller.signal });
+        const r = db.prepare("UPDATE drafts SET estimate_status = ?, estimate_json = ?, estimate_error = NULL, context_json = ? WHERE id = ? AND user_id = ? AND status = 'open'")
+          .run(estimate.status, JSON.stringify(estimate), JSON.stringify(context), d.id, user);
+        return { written: r.changes === 1 };
+      } catch (err) {
+        let e = err;
+        if (!(e instanceof VisionError)) {
+          ctx.log(`estimate failed unexpectedly: ${err?.name || 'Error'}`);
+          e = new VisionError('provider_error', 'The estimate failed. Enter the numbers yourself.');
+        }
+        if (e.code !== 'cancelled') {
+          db.prepare("UPDATE drafts SET estimate_status = 'failed', estimate_error = ?, estimate_json = NULL, context_json = ? WHERE id = ? AND user_id = ? AND status = 'open'")
+            .run(e.message, JSON.stringify(context), d.id, user);
+        }
+        return { error: e };
+      } finally {
+        jobs.delete(d.id);
+      }
+    })();
+    const job = { user, controller, promise };
+    jobs.set(d.id, job);
+    return job;
+  }
+
+  function cancelEstimate(draftId, user) {
+    const job = jobs.get(draftId);
+    if (job && job.user === user) job.controller.abort();
+  }
+
+  router.add('GET', '/api/drafts/:id', ({ params, user }) => {
+    const d = ownDraft(user, params.id);
+    return { draft: draftView(d, jobs.has(d.id)) };
+  });
+
+  router.add('POST', '/api/drafts/:id/estimate', async ({ params, user, json, res }) => {
     const d = ownDraft(user, params.id);
     const b = await json();
     const context = { ...readContext(b), answer: text(b.answer, 200, 'answer', 'Answer') };
@@ -136,26 +182,41 @@ export function register(router, ctx) {
       throw new HttpError(503, 'vision_unavailable', vision.status().reason);
     }
     if (!d.photo_id) throw bad('photo', 'Add a photo to get an estimate.');
-    limit(limiters.estimate, user);
-    const photo = db.prepare('SELECT * FROM photos WHERE id = ? AND user_id = ?').get(d.photo_id, user);
-    const jpeg = fs.readFileSync(photoPath(config, photo));
-    let estimate;
-    try {
-      estimate = await vision.estimate({ jpeg, context });
-    } catch (err) {
-      if (!(err instanceof VisionError)) throw err;
-      db.prepare("UPDATE drafts SET estimate_status = 'failed', estimate_error = ?, estimate_json = NULL, context_json = ? WHERE id = ?")
-        .run(err.message, JSON.stringify(context), d.id);
-      throw new HttpError(502, `vision_${err.code}`, err.message);
+    let job = jobs.get(d.id);
+    const created = !job;
+    if (!job) {
+      limit(limiters.estimate, user);
+      const photo = db.prepare('SELECT * FROM photos WHERE id = ? AND user_id = ?').get(d.photo_id, user);
+      const jpeg = fs.readFileSync(photoPath(config, photo));
+      job = startEstimate(d, user, context, jpeg);
     }
-    db.prepare('UPDATE drafts SET estimate_status = ?, estimate_json = ?, estimate_error = NULL, context_json = ? WHERE id = ?')
-      .run(estimate.status, JSON.stringify(estimate), JSON.stringify(context), d.id);
-    return { draft: draftView(db.prepare('SELECT * FROM drafts WHERE id = ?').get(d.id)) };
+    // New clients: return at once and poll GET /api/drafts/:id (no long-held
+    // request for proxies to time out).
+    if (b.async === true) return new Reply(202, { draft: draftView(d, true) });
+
+    // Older clients wait for the result. If they disconnect, cancel the job they started.
+    if (created) res.on('close', () => !res.writableFinished && job.controller.abort());
+    const result = await job.promise;
+    const now = db.prepare("SELECT * FROM drafts WHERE id = ? AND user_id = ? AND status = 'open'").get(d.id, user);
+    if (!now) throw new HttpError(409, 'draft_gone', DRAFT_GONE);
+    if (result.error) {
+      if (result.error.code === 'cancelled') throw new HttpError(409, 'estimate_cancelled', 'The estimate was cancelled. Try again or enter the numbers yourself.');
+      throw new HttpError(502, `vision_${result.error.code}`, result.error.message);
+    }
+    return { draft: draftView(now, jobs.has(now.id)) };
+  });
+
+  // "Stop waiting": cancel this person's running estimate; the draft stays.
+  router.add('DELETE', '/api/drafts/:id/estimate', ({ params, user }) => {
+    const d = ownDraft(user, params.id);
+    cancelEstimate(d.id, user);
+    return { ok: true };
   });
 
   router.add('DELETE', '/api/drafts/:id', ({ params, user }) => {
     const d = db.prepare("SELECT * FROM drafts WHERE id = ? AND user_id = ? AND status = 'open'").get(params.id, user);
     if (!d) return { ok: true };
+    cancelEstimate(d.id, user);
     let photo = null;
     transaction(db, () => {
       db.prepare('DELETE FROM drafts WHERE id = ?').run(d.id);
@@ -204,6 +265,8 @@ export function register(router, ctx) {
       );
       return { value: { meal: mealView(db.prepare('SELECT * FROM meals WHERE id = ?').get(id)), created: true }, dates: [when.date], before };
     });
+    // The draft is consumed: stop any estimate still running for it.
+    if (draftId) cancelEstimate(draftId, user);
     ctx.afterLedger(result);
     return new Reply(result.created ? 201 : 200, result);
   });

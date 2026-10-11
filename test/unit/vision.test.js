@@ -230,3 +230,24 @@ test('an unreferenced food rated near 0 kcal is never shown as a 0 kcal estimate
   assert.equal(e.status, 'needs_clarification');
   assert.match(e.question, /couldn’t judge the calories in sweets/);
 });
+
+test('cancellation: a queued job never reaches the provider; a running one is aborted (not reported as a timeout)', async () => {
+  let started = 0;
+  const v = createVision(cfg({ timeoutMs: 5000 }), {
+    fetchImpl: (url, init) => new Promise((resolve, reject) => {
+      started++;
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    }),
+  });
+  const first = new AbortController();
+  const second = new AbortController();
+  const p1 = v.estimate({ jpeg, context: {}, signal: first.signal });
+  const p2 = v.estimate({ jpeg, context: {}, signal: second.signal });
+  second.abort(); // cancelled while waiting behind the first
+  await new Promise((r) => setTimeout(r, 50));
+  first.abort(); // cancelled while the provider is working
+  await assert.rejects(p1, (e) => e instanceof VisionError && e.code === 'cancelled');
+  await assert.rejects(p2, (e) => e instanceof VisionError && e.code === 'cancelled');
+  assert.equal(started, 1, 'the queued job never called the provider');
+  assert.equal(v.status().available, true, 'cancellation does not mark the provider unhealthy');
+});

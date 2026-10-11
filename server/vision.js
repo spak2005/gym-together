@@ -87,10 +87,21 @@ export function createVision(config, { fetchImpl = fetch, clock = Date.now } = {
   let chain = Promise.resolve();
   let waiting = 0;
 
-  async function callProvider(jpeg, context) {
+  async function callProvider(jpeg, context, signal) {
+    // Cancelled while waiting in the queue: never reaches the provider.
+    if (signal?.aborted) throw new VisionError('cancelled', 'The estimate was cancelled.');
     const image = await sharp(jpeg).resize({ width: SEND_EDGE, height: SEND_EDGE, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), v.timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, v.timeoutMs);
+    // A cancelled job (person stopped waiting, logged or discarded the meal)
+    // aborts the provider request too, freeing the single model slot.
+    const onCancel = () => controller.abort();
+    signal?.addEventListener('abort', onCancel, { once: true });
+    if (signal?.aborted) onCancel(); // cancelled during image preparation
     let res;
     try {
       const key = apiKey();
@@ -117,11 +128,15 @@ export function createVision(config, { fetchImpl = fetch, clock = Date.now } = {
         }),
       });
     } catch (err) {
-      if (err.name === 'AbortError') throw new VisionError('timeout', 'The estimate took too long. Try again or enter the numbers yourself.');
+      if (err.name === 'AbortError') {
+        if (!timedOut) throw new VisionError('cancelled', 'The estimate was cancelled.');
+        throw new VisionError('timeout', 'The estimate took too long. Try again or enter the numbers yourself.');
+      }
       unhealthyUntil = clock() + UNHEALTHY_MS;
       throw new VisionError('unreachable', 'The estimate service could not be reached. Enter the numbers yourself.');
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onCancel);
     }
     if (!res.ok) throw new VisionError('provider_error', `The estimate service returned an error (${res.status}). Enter the numbers yourself.`);
     let raw;
@@ -140,12 +155,12 @@ export function createVision(config, { fetchImpl = fetch, clock = Date.now } = {
     status: () => (clock() < unhealthyUntil
       ? { available: false, code: 'unreachable', reason: 'The photo-estimate service isn’t responding right now. Enter the numbers yourself, or try again in a minute.' }
       : { available: true, label, typicalSeconds: v.typicalSeconds || null }),
-    estimate({ jpeg, context }) {
+    estimate({ jpeg, context, signal }) {
       if (waiting >= MAX_QUEUE) {
         return Promise.reject(new VisionError('busy', 'The estimate service is busy. Try again in a minute, or enter the numbers yourself.'));
       }
       waiting++;
-      const run = chain.then(() => callProvider(jpeg, context));
+      const run = chain.then(() => callProvider(jpeg, context, signal));
       chain = run.catch(() => {}).finally(() => waiting--);
       return run;
     },
