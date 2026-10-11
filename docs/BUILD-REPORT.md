@@ -26,7 +26,8 @@ Build date 2026-10-11. This report covers only what was actually run. Evidence l
 - **Round 1–2:** `4856c6e` backend · `ed36c79` PWA + e2e · `972ce36` unit/API suites + dispatcher fix · `498e373` local vision integration + ops · `65419a1` estimate text tidy, restart/push e2e, screenshots · `bd41bc4` README, report, offline check.
 - **Round 3:** `f3126ad` shell-safe env example and verified sourced startup · `980d7d7` itemized, USDA-backed estimate redesign · `cb1f545` card wording · `823a39e` evaluation harness and docs.
 - **Round 4:** `0c82b70` ask instead of inventing numbers for prepared or ambiguous estimates, plus the production debug guard · `c99e245` Vercel front-end bundle with `/api` proxy, proxy test, quick-tunnel helper, `docs/DEPLOYMENT.md` · `f13966d` round-4 docs.
-- **Round 5:** `0f2f589` Vercel preview toolbar disabled via a non-secret config flag · plus the docs-hygiene commit (README, DEPLOYMENT, INSTALL, this report).
+- **Round 5:** `0f2f589` added a toolbar flag that later proved ineffective (removed in round 7) · `3e843d2` docs hygiene (README, DEPLOYMENT, INSTALL, this report).
+- **Round 7:** the test isolation fix: tests can no longer overwrite the real `dist/vercel`, enforced by a byte-equality regression test. The ineffective toolbar flag is removed and the docs corrected. A flaky buddy-leak assertion (a substring search that could match digits inside a millisecond timestamp) became a structural key/value check.
 
 Every commit used named-path staging. Before each one, the diff was scanned for private keys and tokens and checked against the vision key's contents (0 matches). No DB, photos, keys, env files or raw logs are committed.
 
@@ -34,12 +35,12 @@ Every commit used named-path staging. Before each one, the diff was scanned for 
 
 | Command | Result |
 |---|---|
-| `npm test` (unit + API) | **93/93 pass** (43 unit incl. the env-example, vision and Vercel-bundle suites; 50 API incl. the proxy test) |
+| `npm test` (unit + API) | **95/95 pass** in round 7 (45 unit incl. the bundle-isolation regression; 50 API incl. the proxy test) |
 | `npm run test:e2e` (vision disabled) | **30/30 pass** |
 | `GT_E2E_LIVE_VISION=1 npm run test:e2e` | **31/31 pass**. A real in-browser estimate for "one banana" prefilled 105 kcal (1 × the USDA 118 g piece × 89 kcal/100 g); the estimate appeared after 41.3 s in the round-4 run (41.4 s and 65.0 s in round 3). Axe is clean on the new per-item basis tags |
 | `npm run test:live-vision` | **4/4 pass** in round 3 (estimate path unchanged for that single-food case) |
 | Targeted round-4 live recheck (`vision-eval.js`, affected cases only) | Breaded chicken + zucchini asks (3/3, no numbers); spaghetti plate with listed side foods asks (2/2); "one banana" → 105 kcal. See `docs/VISION-EVALUATION.md` §6 |
-| `GT_BACKEND_ORIGIN=… node scripts/build-vercel.js` | Bundle (23 static files) built by the builder. The **coordinator** deployed it as an isolated Vercel preview (see public review evidence below). Round 5 adds the toolbar-disable flag; the coordinator is to redeploy and confirm |
+| `GT_BACKEND_ORIGIN=… node scripts/build-vercel.js` | Bundle (23 static files) built by the builder. The **coordinator** deployed it as an isolated Vercel preview (see public review evidence below). Round 7: tests build only into temp dirs, and the real bundle is rebuilt **after** tests with its destination asserted. A round-5 placeholder clobber caused a 502 preview that the coordinator caught before user delivery |
 | `node test/live/vision-eval.js` (natural wording, grams wording, no amount; rechecks) | Results in `docs/VISION-EVALUATION.md` |
 | Env-example startup | The unmodified `ops/gym-together.env.example` (with appended port/store overrides) starts via `GT_ENV_FILE=… scripts/run.sh` and reports the label "on-server Qwen3-VL 2B". The old unquoted line fails in bash with `Qwen3-VL: command not found` |
 | VPS services (coordinator) | `gym-together.service` and `gym-together-vision.service` are supervised systemd user units on loopback 3017 / 3018; the quick tunnel runs as a separate process. The store now holds controlled synthetic acceptance accounts. The builder never restarted or modified services, and read no user data |
@@ -171,7 +172,9 @@ The first round-3 run of this test, with "about 30 g of sweets", exposed a defec
 
 ## Remaining actions (owner)
 
-1. **Coordinator:** redeploy the rebuilt bundle (`dist/vercel`, which includes `VERCEL_PREVIEW_FEEDBACK_ENABLED=0`). Confirm empirically that `index.html` is served without the injected `vercel.live` script; the CSP stays strict. If the tunnel URL changes: rebuild with the new `GT_BACKEND_ORIGIN`, redeploy, update `GT_PUBLIC_ORIGIN` and restart the app unit.
+1. **Coordinator:**
+   - The known-working review URL remains `my-site-aiesoaie5…`. A redeploy is needed only if the backend origin changes. In that case: rebuild with the new `GT_BACKEND_ORIGIN` **after** tests, assert the destination in `dist/vercel/vercel.json`, redeploy, update `GT_PUBLIC_ORIGIN` and restart the app unit.
+   - The injected Vercel toolbar script stays blocked by the strict CSP. There is no working flag, and the global or portfolio toolbar setting is deliberately not changed.
 2. **User decisions (unresolved):**
    - a stable backend HTTPS origin (e.g. a named Cloudflare tunnel with a domain);
    - a dedicated Vercel project or production alias (creating a project returned 403; the local CLI is logged out and the Macs are offline);

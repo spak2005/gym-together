@@ -25,13 +25,21 @@ phone ──HTTPS──▶ Vercel (static PWA shell from dist/vercel/public)
 ```bash
 GT_BACKEND_ORIGIN=https://<backend-https-origin> node scripts/build-vercel.js
 # → dist/vercel/{vercel.json, public/…}   (dist/ is git-ignored)
+node -e "console.log(require('./dist/vercel/vercel.json').rewrites[0].destination)"   # ALWAYS check before deploying
 ```
+
+Build the real bundle **after** running tests, and check the printed destination before deploying.
+- **Round 7 fix:** before round 7, `npm test` rebuilt `dist/vercel` with a placeholder origin (`backend.example.com`). A preview deployed from that bundle answered `/api` with 502; the coordinator caught it before any user saw it.
+- Tests now build only into OS temp directories (`GT_VERCEL_OUT`, restricted to `dist/` or the temp dir), and a regression test asserts the real `dist/vercel` is byte-for-byte unchanged by the suite.
 
 `vercel.json` sets:
 - **`/api/:path*` →** `<backend>/api/:path*`, with `x-vercel-enable-rewrite-caching: 0` and `Cache-Control`, `CDN-Cache-Control` and `Vercel-CDN-Cache-Control` all `no-store`. The backend already sends `no-store` (and `private, no-store` for photos).
 - **The app shell:** the same CSP and security headers as the Node server, plus `no-cache` so updates arrive.
 - **Build settings:** `framework: null`, empty install and build commands, `outputDirectory: public`. These override the host project's framework settings for this deployment; the review preview served all 23 static files.
-- **Preview toolbar off:** `env` and `build.env` set `VERCEL_PREVIEW_FEEDBACK_ENABLED: "0"`, a non-secret, deployment-only flag. Without it, Vercel injected a `vercel.live` feedback-toolbar script into `index.html` (1648 instead of 1485 bytes), which the strict CSP blocks. The CSP is deliberately not weakened. Whether the flag removes the injection must be confirmed by redeploying; it was not verified from source.
+- **Vercel preview toolbar (not disabled):** on preview deployments, Vercel injects a `vercel.live` feedback-toolbar script into `index.html` (observed 1648 instead of 1485 bytes).
+  - **The strict CSP blocks it,** so no external code executes. The CSP is deliberately not weakened.
+  - **The flag didn't work:** round 5 added `VERCEL_PREVIEW_FEEDBACK_ENABLED: "0"` via legacy `env`/`build.env` in `vercel.json`. The coordinator's redeploy showed it **did not** stop the injection, so round 7 removed it.
+  - **Rejected alternatives:** turning the toolbar off globally for the portfolio project, and setting branch-scoped project env vars, which failed with HTTP 400 because the branch is not in the connected repository.
 
 ## After each deployment (backend side)
 
@@ -67,6 +75,8 @@ Evidence from the coordinator's runs against the public review URL (synthetic ac
   - a same-origin manifest with 3 icons, an active service worker, no private API or photo cache entries, and no automatic permission request.
 - **1/1 live photo estimate through Vercel:** public banana sample, "120 g" → 107 kcal, 1 g protein (USDA FDC 173944) in 32.3 s, with no raw debug output.
 
+**Coordinator-reported, round 5 (later preview):** static assets matched the source bytes, and 3 private responses (`/api/me`, `/api/day`, a photo) were `no-store` and not CDN hits. The run's proof file is not present in the control folder, so the builder records this as coordinator-reported, not independently confirmed.
+
 **Not shown:**
 - a real phone, camera capture or HEIC photo;
 - a push notification actually received;
@@ -79,6 +89,7 @@ Evidence from the coordinator's runs against the public review URL (synthetic ac
 | Stable backend HTTPS origin | (a) a named Cloudflare Tunnel: free account plus a domain on Cloudflare, stable hostname, no open ports. (b) TLS on a high port of the VPS public IP: needs a domain and DNS-01 certificates, since ports 80/443 are not available without sudo. (c) Move the backend to a managed host: needs a persistent volume and enough RAM for the vision model, i.e. new monthly cost |
 | Stable front-end URL | A dedicated Vercel project or production alias (team permission), or `my-site` production — not touched |
 | Real phone push | Test on the user's device after both of the above (iOS needs the Home Screen app, 16.4+) |
+| Candidate options assessed, **not authorized and not implemented** | (1) A narrowly approved subdomain such as `gym-backend.israelogbonna.com` (that domain uses Vercel DNS) could allow a DNS-01 certificate and HTTPS on a VPS high port without a new account; it needs explicit approval for the DNS record and a new public listener. (2) Porting the API to Vercel functions + a new free Neon project: about 4–6 builder days, with degraded push timing on the free tier. It is blocked on secret env-var delivery (a dedicated project returned 403, branch-scoped env vars returned 400). See the round-6 feasibility notes |
 | Deployment tooling | The local Vercel CLI is logged out and the Macs where it was authenticated are offline. Review deployments currently go through the coordinator's connector into the existing project only |
 
 ## Not verified here
