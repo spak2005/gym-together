@@ -38,9 +38,11 @@ export function createApp(config, deps = {}) {
       subscribe: new RateLimiter({ windowMs: 60 * 60_000, max: 30 }),
     },
   };
-  // Afterwards, a mutation that enqueued jobs asks the dispatcher to run soon.
+  // After a mutation that enqueued jobs, ask the running dispatcher to look
+  // again once the undo grace period has passed.
+  let background = false;
   ctx.afterLedger = (result) => {
-    if (result.newGoals?.length) dispatcher.nudge(config.pushGraceMs + 250);
+    if (background && result.newGoals?.length) dispatcher.nudge(config.pushGraceMs + 250);
   };
 
   const router = new Router();
@@ -122,6 +124,7 @@ export function createApp(config, deps = {}) {
         server.listen(port, host, resolve);
       });
       if (deps.startBackground !== false) {
+        background = true;
         dispatcher.start(config.dispatchIntervalMs);
         dispatcher.nudge(0);
         runCleanup(ctx);
@@ -131,6 +134,7 @@ export function createApp(config, deps = {}) {
       return server.address();
     },
     async close() {
+      background = false;
       dispatcher.stop();
       clearInterval(cleanupTimer);
       const closed = new Promise((resolve) => server.close(resolve));

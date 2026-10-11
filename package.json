@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server/index.js",
-    "test": "node --test --test-concurrency=1 test/unit/ test/api/",
+    "test": "node --test --test-concurrency=1 \"test/unit/*.test.js\" \"test/api/*.test.js\"",
     "test:e2e": "PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright node test/e2e/run.js",
     "icons": "node scripts/make-icons.js"
   },

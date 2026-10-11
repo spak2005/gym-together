@@ -67,7 +67,7 @@ export function isPublicAddress(ip) {
   return false;
 }
 
-function safeLookup(hostname, options, callback) {
+export function safeLookup(hostname, options, callback) {
   dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
     if (err) return callback(err);
     const ok = addresses.filter((a) => isPublicAddress(a.address));
