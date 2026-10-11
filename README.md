@@ -30,7 +30,7 @@ cp ops/gym-together.env.example runtime/gym-together.env && chmod 600 runtime/gy
 scripts/run.sh             # or: npm run start:env
 ```
 
-The first start creates `runtime/` (mode 700) with the SQLite database, `photos/`, and `secrets/vapid.json` (push keys, mode 600). The production database starts **empty** — there are no seed users. `runtime/` is git-ignored and is never served over HTTP.
+The first start creates `runtime/` (mode 700) with the SQLite database, `photos/`, and `secrets/vapid.json` (push keys, mode 600). A fresh database starts **empty**, with no seed users. The current review deployment now holds controlled synthetic accounts created during acceptance testing. `runtime/` is git-ignored and is never served over HTTP.
 
 Key settings (all optional; see `ops/gym-together.env.example`). The env file is **sourced by bash**, so quote any value containing spaces, e.g. `GT_VISION_LABEL='on-server Qwen3-VL 2B'`. `GT_ENV_FILE` points `scripts/run.sh` at a different file.
 
@@ -50,11 +50,14 @@ Example systemd **user** units are in `ops/`:
 - `gym-together.service.example` (the app, via `scripts/run.sh`);
 - `gym-together-vision.service.example` (the loopback llama.cpp server; 2 threads, 1 slot, key read from a file).
 
-The build itself installs nothing. Health check: `curl -s http://127.0.0.1:3017/api/health` → `{"ok":true}`.
+On the review server, the coordinator runs both as user units (`gym-together.service`, `gym-together-vision.service`). The temporary Cloudflare quick tunnel runs as a separate process, not as a unit. Health check: `curl -s http://127.0.0.1:3017/api/health` → `{"ok":true}`.
 
 ### Public HTTPS: Vercel front end + this server as the backend
 
-The phones use an ordinary HTTPS address; there's no VPN or tailnet. Vercel serves the static app and proxies `/api/*` to this server, which keeps all the data, photos, push outbox and the vision model. Nothing user-related is stored on Vercel.
+The phones use an ordinary HTTPS address; there's no VPN or tailnet.
+- **Vercel** serves the static app and proxies `/api/*` to this server.
+- **This server** keeps the database, photos, push outbox and the vision model. Vercel holds no app database.
+- **Traffic still passes through providers:** every API request goes through Vercel and the Cloudflare tunnel over TLS, including sign-in, meals and photo uploads. That is subject to those providers' infrastructure and logging, so no privacy guarantee is made about it.
 
 ```bash
 GT_BACKEND_ORIGIN=https://<backend-https-origin> node scripts/build-vercel.js   # → dist/vercel/
@@ -62,7 +65,11 @@ GT_BACKEND_ORIGIN=https://<backend-https-origin> node scripts/build-vercel.js   
 #   GT_PUBLIC_ORIGIN=https://<vercel-deployment-url>  in runtime/gym-together.env, restart the app
 ```
 
-Today the backend origin can only be a **temporary** Cloudflare quick tunnel (`ops/quick-tunnel.sh`). Its URL changes on every restart, so it's for review only. A stable backend address (e.g. a named Cloudflare tunnel with a domain) is a pending user decision. Details, limits and the checklist after each deploy are in `docs/DEPLOYMENT.md`.
+**Current review deployment** (review only, not permanent hosting): a Vercel preview at `https://my-site-aiesoaie5-israel-s-projects-906521c1.vercel.app/`, with the backend reached through a **temporary** Cloudflare quick tunnel.
+- The tunnel URL changes whenever the tunnel restarts; the bundle then has to be rebuilt and redeployed, and `GT_PUBLIC_ORIGIN` updated.
+- Two things are unresolved: a stable backend address, and a dedicated Vercel project (creating one returned 403).
+
+Details, limits, current evidence and the per-deploy checklist are in `docs/DEPLOYMENT.md`. The user-facing guide is `docs/INSTALL.md`.
 
 ## Using the app
 
@@ -106,7 +113,7 @@ Today the backend origin can only be a **temporary** Cloudflare quick tunnel (`o
 - Every query is scoped to the signed-in user or to a currently valid buddy grant. Photos are checked again on every request and are `no-store`.
 - The service worker caches only the public app shell, never API responses or photos.
 - Push endpoints are restricted to known HTTPS push services and resolved only to public IPs. Redirects are never followed. Payloads contain only a display name and the milestone, never numbers or photos.
-- Photo estimates stay on this machine (loopback model). No photo is sent to any external service.
+- Photo estimates run on this server's own model over loopback; no hosted AI service is used. In the public deployment, photos still travel to this server through Vercel and Cloudflare (TLS), as all API requests do.
 
 ## Tests
 
@@ -127,5 +134,5 @@ See `docs/BUILD-REPORT.md` for the actual results and what remains unverified (r
   - Results are only sourced when you state an amount and the food is one of the 34 tabled foods. Mixed or local dishes (e.g. jollof rice, egusi) are model guesses until they are added to the table from an authoritative source.
   - Estimates are slow, run one at a time, and carry no accuracy guarantee.
   - Details and the provider options are in `docs/VISION-EVALUATION.md`.
-- **Push** has been verified only at the server level (mock transport). Whether a real phone receives notifications, including on iPhone with the app closed, has not been tested.
+- **Push** has been verified only at the server level (mock transport). Through the public review URL, a headless browser confirmed push is *available* (`PushManager` present), but no real notification has been sent or received on any phone, including iPhone with the app closed.
 - Targets are estimates for healthy adults, not medical advice. They are not suitable during pregnancy, while breastfeeding, or with conditions that need prescribed nutrition.

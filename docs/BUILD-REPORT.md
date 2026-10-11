@@ -11,8 +11,8 @@ Build date 2026-10-11. This report covers only what was actually run. Evidence l
 
 | Item | Evidence |
 |---|---|
-| Builder | Claude Code CLI, persistent session `ff56edba-8225-4adb-8477-5d645ace4523`. Round 1 started it; rounds 2, 3 and 4 resumed the **same** session (`--resume`, runtime session id unchanged) |
-| Model | requested `claude-opus-5-5`, served `claude-opus-5-5` in every round (launcher `state.json`, rounds 3 and 4 included), `--effort high` |
+| Builder | Claude Code CLI, persistent session `ff56edba-8225-4adb-8477-5d645ace4523`. Round 1 started it; rounds 2–5 resumed the **same** session (`--resume`, runtime session id unchanged) |
+| Model | requested `claude-opus-5-5`, served `claude-opus-5-5` in every round (launcher `state.json`, rounds 3–5 included), `--effort high` |
 | Billing | `api_key_source: none`, `isUsingOverage: false` (first-party subscription; no API-key fallback) |
 
 ## Stack and layout
@@ -25,11 +25,12 @@ Build date 2026-10-11. This report covers only what was actually run. Evidence l
 
 - **Round 1–2:** `4856c6e` backend · `ed36c79` PWA + e2e · `972ce36` unit/API suites + dispatcher fix · `498e373` local vision integration + ops · `65419a1` estimate text tidy, restart/push e2e, screenshots · `bd41bc4` README, report, offline check.
 - **Round 3:** `f3126ad` shell-safe env example and verified sourced startup · `980d7d7` itemized, USDA-backed estimate redesign · `cb1f545` card wording · `823a39e` evaluation harness and docs.
-- **Round 4:** `0c82b70` ask instead of inventing numbers for prepared or ambiguous estimates, plus the production debug guard · `c99e245` Vercel front-end bundle with `/api` proxy, proxy test, quick-tunnel helper, `docs/DEPLOYMENT.md` · plus the final docs commit.
+- **Round 4:** `0c82b70` ask instead of inventing numbers for prepared or ambiguous estimates, plus the production debug guard · `c99e245` Vercel front-end bundle with `/api` proxy, proxy test, quick-tunnel helper, `docs/DEPLOYMENT.md` · `f13966d` round-4 docs.
+- **Round 5:** `0f2f589` Vercel preview toolbar disabled via a non-secret config flag · plus the docs-hygiene commit (README, DEPLOYMENT, INSTALL, this report).
 
 Every commit used named-path staging. Before each one, the diff was scanned for private keys and tokens and checked against the vision key's contents (0 matches). No DB, photos, keys, env files or raw logs are committed.
 
-## Commands run and results (final runs, round 4 code)
+## Commands run and results (round 4 code; round 5 changes only the Vercel config and docs)
 
 | Command | Result |
 |---|---|
@@ -38,10 +39,20 @@ Every commit used named-path staging. Before each one, the diff was scanned for 
 | `GT_E2E_LIVE_VISION=1 npm run test:e2e` | **31/31 pass**. A real in-browser estimate for "one banana" prefilled 105 kcal (1 × the USDA 118 g piece × 89 kcal/100 g); the estimate appeared after 41.3 s in the round-4 run (41.4 s and 65.0 s in round 3). Axe is clean on the new per-item basis tags |
 | `npm run test:live-vision` | **4/4 pass** in round 3 (estimate path unchanged for that single-food case) |
 | Targeted round-4 live recheck (`vision-eval.js`, affected cases only) | Breaded chicken + zucchini asks (3/3, no numbers); spaghetti plate with listed side foods asks (2/2); "one banana" → 105 kcal. See `docs/VISION-EVALUATION.md` §6 |
-| `GT_BACKEND_ORIGIN=… node scripts/build-vercel.js` | Bundle built against the live temporary tunnel (tunnel `/api/health` 200); not deployed by the builder |
+| `GT_BACKEND_ORIGIN=… node scripts/build-vercel.js` | Bundle (23 static files) built by the builder. The **coordinator** deployed it as an isolated Vercel preview (see public review evidence below). Round 5 adds the toolbar-disable flag; the coordinator is to redeploy and confirm |
 | `node test/live/vision-eval.js` (natural wording, grams wording, no amount; rechecks) | Results in `docs/VISION-EVALUATION.md` |
 | Env-example startup | The unmodified `ops/gym-together.env.example` (with appended port/store overrides) starts via `GT_ENV_FILE=… scripts/run.sh` and reports the label "on-server Qwen3-VL 2B". The old unquoted line fails in bash with `Qwen3-VL: command not found` |
-| Production loopback (coordinator's `gym-together.service`) | Round 2: health 200, foreign-Origin write 403, DB empty (0 users, sessions, meals, photos, subscriptions, outbox). Not restarted or modified by the builder in round 3 |
+| VPS services (coordinator) | `gym-together.service` and `gym-together-vision.service` are supervised systemd user units on loopback 3017 / 3018; the quick tunnel runs as a separate process. The store now holds controlled synthetic acceptance accounts. The builder never restarted or modified services, and read no user data |
+
+### Public review evidence (run by the coordinator, synthetic accounts, headless; no physical phone)
+
+| Check | Result |
+|---|---|
+| HTTPS API through `https://my-site-aiesoaie5-…vercel.app` → quick tunnel → VPS | **7/7**: unauthenticated access denied; two registrations with Secure HttpOnly SameSite cookies; JPEG upload and an idempotent meal confirm; cross-account meal/photo 404; directional buddy consent; hostile Origin 403 |
+| Actual app-service restart | **1/1**: meals and cookie-authorised isolation persisted |
+| Public mobile render (headless) | **5/5**: sign-in at 360/390/430 px; authorised meal at 390 px; same-origin manifest (3 icons), active service worker, no private API or photo cache entries, no automatic permission request |
+| Live photo estimate through Vercel | Public banana sample, "120 g" → 107 kcal, 1 g protein (USDA FDC 173944) in 32.3 s; no raw debug output |
+| Not shown | A real phone, camera capture, HEIC, push receipt, or a stable URL |
 
 Screenshots use synthetic accounts only; the live estimate screen uses the public Commons banana photo. They are in `docs/screenshots/` at 360, 390 and 430 px, including dark mode, estimate, offline and buddy views.
 
@@ -87,7 +98,7 @@ The first round-3 run of this test, with "about 30 g of sweets", exposed a defec
 
 ### 2. Account isolation and sharing
 1. ✅ Auto: a third account gets 404 on another account's meal (GET/PATCH/DELETE), photo, weight, invite, link and sharing. It can't take over or delete a push subscription, and body `userId` spoofing is ignored.
-2. ✅/◑ Auto: scrypt hashes, throttling lockout with Retry-After, session expiry and sliding renewal, logout invalidation. `__Host-` + Secure + HSTS verified with an HTTPS public-origin config; **not yet exercised through a real public HTTPS deployment** (the local proxy test checks the same headers).
+2. ✅ Auto: scrypt hashes, throttling lockout with Retry-After, session expiry and sliding renewal, logout invalidation. `__Host-` + Secure + HSTS verified with an HTTPS public-origin config. Through the public review deployment, the coordinator confirmed Secure HttpOnly SameSite session cookies (synthetic accounts).
 3. ✅ Auto: missing header, foreign Origin, cross-site fetch metadata and form posts are refused. API responses are `no-store` and photos `private, no-store`. Browser: the SW cache holds 20 shell entries and none under `/api/`.
 4. ✅ Auto: token stored hashed; single use; self-link refused without consuming the token; expiry (72 h); revoke; already-linked. 8 concurrent redeemers → exactly one 201 and one link.
 5. ✅ Auto + Browser: a new link exposes only name and sharing flags. Progress, targets and meals are enforced independently on the server.
@@ -129,7 +140,7 @@ The first round-3 run of this test, with "about 30 g of sweets", exposed a defec
 7. ✅ Documented in `server/outbox.js` and here: delivery to the push service is at-least-once. A crash after the push service accepts a message can resend it once, and "accepted" does not mean the phone displayed it.
 
 ### 7. PWA and real push
-1. ◑ Manifest (standalone, `start_url /#/today`, any and maskable icons), SW registered, shell-only network-first cache, update banner and offline banner — all verified over loopback HTTP (a secure context). Over public HTTPS, the coordinator's quick-tunnel check found secure context true, same-origin manifest, active service worker and no API or photo entries in the cache. **The Vercel front end is not yet checked.**
+1. ✅ Manifest (standalone, `start_url /#/today`, any and maskable icons), SW registered, shell-only network-first cache, update banner and offline banner — verified over loopback, and over public HTTPS through the Vercel review preview (same-origin manifest with 3 icons, active service worker, no private API or photo cache entries; coordinator, headless).
 2. ✅/◑ Browser: no permission request without a tap (prompt counter = 0). The iOS (needs Home Screen 16.4+), Android install and blocked/unsupported guidance comes from capability detection. **Not checked on real iOS or Android devices.**
 3. ✅ Auto: subscriptions and preferences survive restart; create, delete and test are owner-only; test push is limited to 3 per 10 min and goes only to the caller's devices.
 4. ✅ Auto: http, IP literals, localhost, 169.254.x, lookalike hosts, non-443 ports and credentials are refused; DNS resolving to private, tailnet (100.64/10) or link-local addresses is refused; redirects are never followed.
@@ -138,13 +149,13 @@ The first round-3 run of this test, with "about 30 g of sweets", exposed a defec
 7. ❌ **Unverified:** iPhone Home Screen closed-app receipt and tap. This needs the user's device.
 
 ### 8. Delivery
-1. ✅ The coordinator's `gym-together.service` serves loopback 3017 (health 200, empty DB). Restart persistence is tested. The builder changed no service, route or Tailscale setting.
-2. ❌ **Pending:** public HTTPS delivery. Tailscale was rejected by the user. A Vercel front end plus `/api` proxy bundle is built and tested locally (`docs/DEPLOYMENT.md`). The only backend HTTPS origin today is a **temporary** Cloudflare quick tunnel, and the Vercel preview has not been deployed or verified yet. A stable backend origin needs a user decision.
-3. ❌ **Pending:** both users' access depends on item 8.2. No email, outreach or invite was sent (the user asked to hold until their review).
-4. ✅ `README.md` and `docs/DEPLOYMENT.md`: install, run, supervision, the Vercel + backend deployment, a full use guide and limitations.
+1. ✅ The app and vision run as supervised systemd user units (coordinator). Durable data is in the private `runtime/`; it now contains controlled synthetic acceptance accounts. Restart persistence is tested locally and through the public review deployment (1/1). The builder changed no service, route or Tailscale setting.
+2. ◑ Public HTTPS **review** deployment works: a Vercel preview → temporary Cloudflare quick tunnel → VPS, verified by the coordinator with synthetic accounts (API 7/7, restart 1/1, mobile 5/5, a live estimate). It is **not** stable hosting: the tunnel URL changes on restart, a dedicated Vercel project returned 403, and a stable backend origin needs a user decision. Tailscale was rejected; nothing was purchased.
+3. ◑ Both phones could reach the review URL over ordinary HTTPS, but it is review-only. Inviting the buddy is held for the user's review; no email, outreach or invite was sent.
+4. ✅ `README.md`, `docs/DEPLOYMENT.md` and `docs/INSTALL.md` (user handoff for the review URL): install, run, supervision, the Vercel + backend deployment, a full use guide and limitations.
 5. ✅ Named-path commits with secret checks; no push.
 
-**Tally:** 38 ✅ · 6 ◑ (partly verified; the rest needs a device, HTTPS or manual review) · 4 ❌ (operational or device gates outside the builder’s scope).
+**Tally (builder's original 48-check plan, recounted in round 5 from the item lines above):** 40 ✅ · 6 ◑ (partly verified; the rest needs a real device, stable hosting or manual review) · 2 ❌ (device gates: real push receipt and iPhone closed-app tap).
 
 ## Defects found by the checks and fixed
 
@@ -160,15 +171,12 @@ The first round-3 run of this test, with "about 30 g of sweets", exposed a defec
 
 ## Remaining actions (owner)
 
-1. **Coordinator:**
-   - Restart `gym-together.service` to load HEAD (round-4 estimate fix and debug guard; production env already has `GT_VISION_DEBUG_RAW=0` and `NODE_ENV=production`). No migration is needed.
-   - Deploy `dist/vercel` (or rebuild it with `GT_BACKEND_ORIGIN=<current tunnel> node scripts/build-vercel.js`) as an isolated **preview** in the permitted project. Then set `GT_PUBLIC_ORIGIN=<preview URL>`, restart, and run the checklist at the end of `docs/DEPLOYMENT.md`.
-   - Check whether preview Deployment Protection would require a Vercel login.
-2. **User decisions:**
-   - **A stable backend HTTPS origin:** for example a named Cloudflare tunnel with a domain (free account), or another option in `docs/DEPLOYMENT.md`. Until then, the quick-tunnel preview is review-only and its URL changes on restart.
-   - **A dedicated Vercel project or production alias:** creating a project returned 403.
-   - **The photo-estimate provider** (`docs/VISION-EVALUATION.md` §5): recommended A + B.
-   - **When to invite the second user:** held for the user's review.
-3. **Israel, on a phone:**
-   - Install from the public URL and enable notifications. Close the app, then receive and tap a test notification.
+1. **Coordinator:** redeploy the rebuilt bundle (`dist/vercel`, which includes `VERCEL_PREVIEW_FEEDBACK_ENABLED=0`). Confirm empirically that `index.html` is served without the injected `vercel.live` script; the CSP stays strict. If the tunnel URL changes: rebuild with the new `GT_BACKEND_ORIGIN`, redeploy, update `GT_PUBLIC_ORIGIN` and restart the app unit.
+2. **User decisions (unresolved):**
+   - a stable backend HTTPS origin (e.g. a named Cloudflare tunnel with a domain);
+   - a dedicated Vercel project or production alias (creating a project returned 403; the local CLI is logged out and the Macs are offline);
+   - the photo-estimate provider (`docs/VISION-EVALUATION.md` §5);
+   - when to invite the second user (held).
+3. **Israel, on a phone** (`docs/INSTALL.md`):
+   - Install from the review URL. Try **Enable notifications → Send a test notification**; it may fail, and no receipt has been shown yet.
    - Photograph a real meal with an amount (items 4.1, 7.5, 7.6, 7.7).
