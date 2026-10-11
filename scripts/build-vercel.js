@@ -6,17 +6,35 @@
 // data is stored on Vercel.
 //
 //   GT_BACKEND_ORIGIN=https://<backend-host> node scripts/build-vercel.js
+//   (GT_VERCEL_OUT=<dir> writes elsewhere instead of dist/vercel)
+//
+// Always inspect dist/vercel/vercel.json after building: its rewrite
+// destination must be the real backend origin before anything is deployed.
 //
 // After deploying, set the backend's GT_PUBLIC_ORIGIN to the deployment's URL
 // (e.g. https://<preview>.vercel.app) and restart the backend, otherwise
 // writes are refused by the same-origin check.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CSP } from '../server/http.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = path.join(ROOT, 'dist', 'vercel');
+const DEFAULT_OUT = path.join(ROOT, 'dist', 'vercel');
+
+// Output directory: the real deploy bundle by default, or an explicit
+// override (tests build into a temp dir so they can never touch dist/vercel).
+// The directory is deleted before writing, so only dist/ or the OS temp dir are allowed.
+export function outputDir(env = process.env) {
+  if (!env.GT_VERCEL_OUT) return DEFAULT_OUT;
+  const out = path.resolve(env.GT_VERCEL_OUT);
+  const inside = (base) => out.startsWith(path.resolve(base) + path.sep);
+  if (!inside(path.join(ROOT, 'dist')) && !inside(os.tmpdir())) {
+    throw new Error('GT_VERCEL_OUT must be inside dist/ or the OS temp directory');
+  }
+  return out;
+}
 
 export function backendOrigin(raw) {
   let u;
@@ -51,12 +69,6 @@ export function vercelConfig(origin) {
     installCommand: '',
     buildCommand: '',
     outputDirectory: 'public',
-    // Disable the Vercel preview feedback toolbar, which injects a
-    // vercel.live script into index.html that the strict CSP blocks. Per
-    // https://vercel.com/docs/vercel-toolbar/managing-toolbar; non-secret,
-    // deployment-only (legacy `env` and `build.env` are both still accepted).
-    env: { VERCEL_PREVIEW_FEEDBACK_ENABLED: '0' },
-    build: { env: { VERCEL_PREVIEW_FEEDBACK_ENABLED: '0' } },
     cleanUrls: false,
     trailingSlash: false,
     rewrites: [{ source: '/api/:path*', destination: `${origin}/api/:path*` }],
@@ -95,6 +107,7 @@ function copyDir(src, dst) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const origin = backendOrigin(process.env.GT_BACKEND_ORIGIN);
+  const OUT = outputDir();
   fs.rmSync(OUT, { recursive: true, force: true });
   copyDir(path.join(ROOT, 'public'), path.join(OUT, 'public'));
   fs.writeFileSync(path.join(OUT, 'vercel.json'), JSON.stringify(vercelConfig(origin), null, 2) + '\n');
