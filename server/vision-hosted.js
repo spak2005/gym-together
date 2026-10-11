@@ -171,6 +171,11 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
     }
 
     budget.settle(reservation, body?.usage);
+    // Output cap reached: the JSON is cut off. Say so plainly (and visibly in
+    // evaluations) rather than reporting it as unreadable.
+    if (body?.choices?.[0]?.finish_reason === 'length') {
+      throw new VisionError('truncated', 'The estimate came back incomplete. Try again or enter the numbers yourself.');
+    }
     let raw;
     try {
       raw = JSON.parse(body.choices[0].message.content);

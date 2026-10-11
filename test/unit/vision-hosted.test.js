@@ -113,6 +113,18 @@ test('bounded parallelism: 3 at once, 6 waiting, then busy; a cancelled waiter i
   assert.equal(rows(db).filter((r) => r.status === 'released').length, 2, 'busy and cancelled-while-waiting are not counted');
 });
 
+test('an answer cut off by the output cap is "truncated", still billed, and not retried', async () => {
+  const db = memDb();
+  let calls = 0;
+  const v = createHostedVision(cfg(), { budget: budgetFor(db), fetchImpl: async () => {
+    calls++;
+    return reply(200, { choices: [{ finish_reason: 'length', message: { content: '{"visible":"a ban' } }], usage: { prompt_tokens: 9000, completion_tokens: 350 } })();
+  } });
+  await assert.rejects(v.estimate({ jpeg, context: {}, userId: 1 }), (e) => e.code === 'truncated');
+  assert.equal(calls, 1);
+  assert.deepEqual(rows(db), [{ status: 'settled', reserved_micro: 1710, actual_micro: Math.ceil(9000 * 0.15 + 350 * 0.6) }]);
+});
+
 test('daily app budget and per-account limit are enforced before sending', async () => {
   const db = memDb();
   let calls = 0;
