@@ -11,64 +11,76 @@ Build date 2026-10-11. This report covers only what was actually run. Evidence l
 
 | Item | Evidence |
 |---|---|
-| Builder | Claude Code CLI, persistent session `ff56edba-8225-4adb-8477-5d645ace4523`. Round 1 started it; round 2 resumed the **same** session after the coordinator's launcher restart |
-| Model | requested `claude-opus-5-5`, served `claude-opus-5-5` (launcher `state.json`), `--effort high` |
+| Builder | Claude Code CLI, persistent session `ff56edba-8225-4adb-8477-5d645ace4523`. Round 1 started it; rounds 2 and 3 resumed the **same** session (`--resume`, runtime session id unchanged) |
+| Model | requested `claude-opus-5-5`, served `claude-opus-5-5` in every round (launcher `state.json`, round 3 included), `--effort high` |
 | Billing | `api_key_source: none`, `isUsingOverage: false` (first-party subscription; no API-key fallback) |
 
 ## Stack and layout
 
 - **Server:** Node 24 `node:http` and `node:sqlite` (WAL, foreign keys, STRICT tables). Dependencies are pinned: `sharp 0.35.5`, `web-push 3.6.7`, and dev-only `playwright 1.64.0`, `@axe-core/playwright 4.13.0`. There is no front-end build and no external assets.
-- **Code:** `server/` (API, ledger, outbox, push, vision adapter), `public/` (PWA), `test/` (unit, api, e2e, live), `ops/` (env and unit templates), `scripts/run.sh`.
+- **Code:** `server/` (API, ledger, outbox, push, vision adapter, `foods.js` USDA reference table), `public/` (PWA), `test/` (unit, api, e2e, live incl. `vision-eval.js`), `ops/` (env and unit templates), `scripts/run.sh`, `scripts/fetch-eval-photos.js`.
 - **Private runtime:** `runtime/` (mode 700, git-ignored) holds the DB, photos, `secrets/vapid.json` (600), `gym-together.env` (600) and `vision/` (coordinator-provided model and key file). Tests use throwaway `runtime/test/t-*` stores.
 
 ## Commits (local only, nothing pushed)
 
-`4856c6e` backend · `ed36c79` PWA + e2e · `972ce36` unit/API suites + dispatcher fix · `498e373` local vision integration + ops · `65419a1` estimate text tidy, restart/push e2e, screenshots · (this report, README and the offline check are in the final commit).
+- **Round 1–2:** `4856c6e` backend · `ed36c79` PWA + e2e · `972ce36` unit/API suites + dispatcher fix · `498e373` local vision integration + ops · `65419a1` estimate text tidy, restart/push e2e, screenshots · `bd41bc4` README, report, offline check.
+- **Round 3:** `f3126ad` shell-safe env example and verified sourced startup · `980d7d7` itemized, USDA-backed estimate redesign · plus the final commit with the evaluation harness, `docs/VISION-EVALUATION.md`, this report and README.
 
 Every commit used named-path staging. Before each one, the diff was scanned for private keys and tokens and checked against the vision key's contents (0 matches). No DB, photos, keys, env files or raw logs are committed.
 
-## Commands run and results (final runs)
+## Commands run and results (final runs, round 3 code)
 
 | Command | Result |
 |---|---|
-| `npm test` (unit + API) | **77/77 pass** (28 unit, 49 API), 15 s |
+| `npm test` (unit + API) | **88/88 pass** (39 unit incl. the env-example and vision suites, 49 API) |
 | `npm run test:e2e` (vision disabled) | **30/30 pass** |
-| `GT_E2E_LIVE_VISION=1 npm run test:e2e` | **31/31 pass**. The real estimate appeared in the browser after 23.1 s |
+| `GT_E2E_LIVE_VISION=1 npm run test:e2e` | **31/31 pass**. A real in-browser estimate for "one banana" prefilled 105 kcal (1 × the USDA 118 g piece × 89 kcal/100 g); the estimate appeared after 41.4 s and 65.0 s in two runs |
 | `npm run test:live-vision` | **4/4 pass** (see the live vision section below) |
-| Production loopback (coordinator's `gym-together.service`) | `GET /api/health` → 200 `{"ok":true}`. A foreign-Origin write → 403. The production DB has 0 users, sessions, meals, photos, subscriptions and outbox rows (empty start). File modes: runtime 700, secrets 700, vapid.json 600, env 600, sqlite 600 |
+| `node test/live/vision-eval.js` (natural wording, grams wording, no amount; rechecks) | Results in `docs/VISION-EVALUATION.md` |
+| Env-example startup | The unmodified `ops/gym-together.env.example` (with appended port/store overrides) starts via `GT_ENV_FILE=… scripts/run.sh` and reports the label "on-server Qwen3-VL 2B". The old unquoted line fails in bash with `Qwen3-VL: command not found` |
+| Production loopback (coordinator's `gym-together.service`) | Round 2: health 200, foreign-Origin write 403, DB empty (0 users, sessions, meals, photos, subscriptions, outbox). Not restarted or modified by the builder in round 3 |
 
-Screenshots (synthetic accounts only; the live estimate uses the public candy sample image) are in `docs/screenshots/` at 360, 390 and 430 px, including dark mode, estimate, offline and buddy views.
+Screenshots use synthetic accounts only; the live estimate screen uses the public Commons banana photo. They are in `docs/screenshots/` at 360, 390 and 430 px, including dark mode, estimate, offline and buddy views.
 
-## Live vision (project-local, real inference)
+## Live vision (project-local, real inference) — **experimental**
 
 The coordinator provisioned the runtime:
 - **Software:** official llama.cpp b11429 and Qwen3-VL-2B-Instruct Q4_K_M with the Q8 projector, checksums verified.
-- **Server:** loopback `127.0.0.1:3018`; key in `runtime/vision/api-key` (mode 600; never printed or committed); 2 CPU threads, 1 slot.
+- **Server:** loopback `127.0.0.1:3018`; key file mode 600, never printed or committed; 2 CPU threads, 1 slot.
 
-What I added on the app side:
-- **Adapter:** sends a 768 px re-encode and requires schema-constrained JSON with a "describe first" prompt. The server validates the output again: finite, ordered range, protein kcal ≤ total. Requests run one at a time with a queue of at most 3; an unreachable server pauses estimates for 60 s.
-- **UI:** shows an elapsed timer, a "Stop waiting" manual escape, what the model saw, the range and plain uncertainty wording.
+**Round 3 usefulness evaluation** (full tables and method in `docs/VISION-EVALUATION.md`):
+- **Photos:** 8 public Wikimedia Commons food photos with stated portions.
+- **References:** USDA FoodData Central composition × the stated portion. These are consistency references, **not measured ground truth**.
 
-Measured through the app API (`test/live/vision-local.test.js`, two runs on final code paths):
+Results:
+- **Old design** (the model's own calories): identification 8/8, but calories were within ±25 % on only 3/6 referenced cases. The reference fell inside the model's range only once, and egg + fries came out at 0.27×. Assumption text was boilerplate or contradictory, like the round-2 candy result.
+- **New design:**
+  - the model only identifies items and reads the stated amount;
+  - the server calculates from a cited USDA table (34 foods, 16 with standard piece weights) or shows a flagged model guess;
+  - missing amounts, energy-dense unsized items and ~0 kcal guesses become questions.
+  - With "one banana", "one apple", "one slice" or "a two-egg omelette", the numbers came from USDA piece weights × composition. With typed grams, all 6 referenced cases used the typed weight and the right USDA food (by construction this equals the reference, so it tests identification and amount handling, not independent accuracy). With no amount, all 8 asked "How much did you eat?".
+- **Variability:** the same chicken photo mapped differently between runs before the main-item guard. Hallucinated extra items occur but are not added when one plate amount is given.
+- **Latency on final code:** 22 estimates, 33.5–147.8 s, median 47.7 s.
+- **Conclusion:** photo-first nutrition is **not** reliable on its own. The shipped path is an experimental "photo + your amount" assistant, with sourced numbers only for tabled foods.
+  - **Recommended next step:** add the users' regular dishes to the table from an authoritative regional source (option B in the evaluation).
+  - A hosted API (option D) would need a paid account and the user's decision.
+
+**Live API test** (`test/live/vision-local.test.js`, final code):
 
 | Case | Time | Outcome |
 |---|---|---|
-| Public candy sample, "a small handful" | 38.5 s / 22.9 s | `ok`: "candies", 15 kcal (10–20), 0 g protein, three assumptions. Confirmed with an edited number → `source=photo_estimate`, estimate stored, photo served after **server restart** |
-| Generated blank blue image | 32.7 s / 17.7 s | `needs_clarification`, no numbers offered |
-| Timeout forced to 1.5 s | 1.5 s | 502 `vision_timeout`. The same draft then logged manually → `source=manual` (never labelled as AI) |
-| Browser (e2e live) | 19–23 s | Estimate card shown, fields prefilled, axe clean, meal logged |
+| Public Commons banana photo, "one banana, about 120 g" | 36.9 s | `ok`: 107 kcal (90–125) = 120 g × fdc 173944. Confirmed → `source=photo_estimate`, estimate stored, photo served after **server restart** |
+| Generated blank blue image | 23.5 s | `needs_clarification`, no numbers offered |
+| Timeout forced to 1.5 s | 1.5 s | 502 `vision_timeout`. The same draft then logged manually → `source=manual` |
 
-Limits:
-- This proves the app is integrated with real image inference. It does **not** prove nutrition accuracy: a 2B CPU model is a rough guide, and numbers must be checked.
-- It has not been tested with real meal photos; only a public sample image and synthetic images were used.
-- Latency is about 18–40 s per estimate on this host, and longer if another estimate is queued (one slot).
+The first round-3 run of this test, with "about 30 g of sweets", exposed a defect: the model rated sweets at 0 kcal/100 g and the app showed a 0 kcal estimate. Unreferenced foods rated under 10 kcal/100 g now get a question instead. The test now uses a tabled food, so it asserts cited values.
 
 ## Acceptance checklist (48 items)
 
 ### 1. Builder and setup
 1. ✅ Clarified model `claude-opus-5-5` (the user's explicit clarification, passed by the orchestrator); genuine CLI with `--model claude-opus-5-5 --effort high`.
 2. ✅ Served model and session recorded above; `api_key_source: none`, `isUsingOverage: false`. One coordinator launcher restart resumed the same session (no quota wait).
-3. ✅ `npm ci` with lockfile and exact versions; `scripts/run.sh` plus env template; runtime ignored; six atomic local commits.
+3. ✅ `npm ci` with lockfile and exact versions; `scripts/run.sh` plus a shell-safe env template (unit-tested by sourcing it in bash; the round-2 unquoted label defect is fixed); runtime ignored; atomic local commits.
 
 ### 2. Account isolation and sharing
 1. ✅ Auto: a third account gets 404 on another account's meal (GET/PATCH/DELETE), photo, weight, invite, link and sharing. It can't take over or delete a push subscription, and body `userId` spoofing is ignored.
@@ -91,8 +103,8 @@ Limits:
 ### 4. Photo, estimate and ledger
 1. ◑ Browser: choose-photo flow works; a JPEG with EXIF orientation 6 is stored portrait; PNG is accepted. HEIC: the server returns 415 `heic_unsupported` with guidance, and the client converts to JPEG first where the browser can decode it. **Real phone camera capture and iOS HEIC→JPEG conversion are unverified.**
 2. ✅ Auto: 12 MB limit (413), malformed JPEG (422), SVG/GIF (415), a 48 MP decompression bomb (422), EXIF stripped (marker absent), owner/consent-checked photo route.
-3. ✅ Live-vision: real provider requests succeed (table above). A photo meal saved without an estimate is `manual`.
-4. ✅ Auto + Live: portion/preparation/hidden-ingredient context is sent. Malformed, nonsense, 5xx, timeout, unreachable, busy and non-food outcomes each give a clear message, and the draft can still be logged manually.
+3. ✅ Live-vision: real provider requests succeed and are integrated. Usefulness was evaluated on 8 public photos against USDA references; the model is labelled **experimental**, and its own calories are no longer used for tabled foods (see `docs/VISION-EVALUATION.md`). A photo meal saved without an estimate is `manual`.
+4. ✅ Auto + Live: the portion field is always visible; counts and typed weights drive the amounts. Missing amounts, non-food photos, unsized energy-dense items, ~0 kcal guesses, malformed or nonsense output, 5xx, timeout, unreachable and busy each give a clear message or question, and the draft can still be logged manually. The range is a labelled heuristic allowance, not measured uncertainty.
 5. ✅ Auto: drafts and cancelling never change totals, and cancelling deletes the photo file. 10 concurrent confirms with one request id → one meal (one 201, nine 200). A late retry after delete does not resurrect the meal.
 6. ✅ Auto + Browser: edit, delete, move-day and reuse update totals; totals, sessions, photos, subscriptions and VAPID keys persist across restart (API and browser).
 7. ✅ Browser: offline shows a banner; Save shows "Not saved — you seem to be offline…" and stays on the form. After reconnecting, the same request logs exactly once. Server errors say "Nothing was saved."
@@ -140,9 +152,20 @@ Limits:
 - `[hidden]` lost to `.btn { display }`, so "Stop waiting" stayed visible after an estimate arrived.
 - The schema length cap cut estimate text mid-word.
 - Test servers got a hidden extra dispatcher via the post-commit nudge.
+- Round 3: the env example's unquoted `GT_VISION_LABEL` broke bash-sourced startup.
+- Round 3 estimate defects (count overriding a typed weight, zero-gram ordering, partial totals, a wrong reference key, a lost main-item match, a 0 kcal guess) are listed in `docs/VISION-EVALUATION.md` §2d.
 
 ## Remaining actions (owner)
 
-1. **Coordinator:** restart `gym-together.service` to load commit `65419a1`+, since the running instance predates the estimate-text fix. Then run `tailscale serve --bg --https=8446 http://127.0.0.1:3017` and open `https://<node>.ts.net:8446` in the managed browser. Check sign-in, the `__Host-` cookie, the manifest/SW, and a real **Enable notifications → Send a test notification** (this covers items 7.1, 7.6 and 8.2).
-2. **Israel, on iPhone:** add the app to the Home Screen, enable notifications, close the app, and receive and tap a test notification. Photograph a real meal to confirm HEIC→JPEG conversion and judge estimate usefulness (items 4.1, 7.5, 7.7).
-3. **Decision:** how the second user reaches the tailnet (item 8.3). The app's invite link works once access exists.
+1. **Coordinator:**
+   - Restart `gym-together.service` to load HEAD (round-3 estimator and env fixes). The builder did not restart it. No migration is needed, and the production DB stays as it is.
+   - The private HTTPS route on 8446 is pending admin approval (`q_6acb31eea102d1daf9`). Once it's approved: `tailscale serve --bg --https=8446 http://127.0.0.1:3017`, then check in the managed browser:
+     - sign-in and the `__Host-` cookie;
+     - the manifest and service worker;
+     - a real **Enable notifications → Send a test notification** (items 7.1, 7.6, 8.2).
+2. **Israel, on iPhone:**
+   - Add the app to the Home Screen and enable notifications. Close the app, then receive and tap a test notification.
+   - Photograph a real meal with an amount, to confirm HEIC→JPEG conversion and judge the experimental estimates (items 4.1, 7.5, 7.7).
+3. **Decisions:**
+   - **Photo-estimate provider** (`docs/VISION-EVALUATION.md` §5): recommended A + B, i.e. keep the local model as experimental and add their usual dishes from an authoritative regional composition table. A hosted API (D) only with explicit consent to cost and to photos leaving the server.
+   - How the second user reaches the tailnet (item 8.3).

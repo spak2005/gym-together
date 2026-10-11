@@ -4,7 +4,7 @@ A quiet, private, mobile-first food log for two friends with different goals. Ea
 
 - One Node 24 process (API + static app + push outbox dispatcher), SQLite via the built-in `node:sqlite`.
 - Plain ES-module front end with no build step, no framework and no external assets or CDNs.
-- Optional photo estimates from a **project-local** vision model (llama.cpp + Qwen3-VL 2B on loopback). Manual entry always works.
+- Optional, **experimental** photo estimates. A project-local vision model (llama.cpp + Qwen3-VL 2B on loopback) recognises the food; calories and protein come from cited USDA values for 34 common foods, and are otherwise flagged as the model's guess. Manual entry always works. See `docs/VISION-EVALUATION.md`.
 
 ## Install
 
@@ -74,7 +74,10 @@ This is tailnet-only (no Funnel or public exposure). Both phones need tailnet ac
    - Automatic suggestions are for healthy adults. They are never set below max(resting energy, 1200 kcal), and there are no deadlines or physique predictions.
 3. **Log food** from Today:
    - **Photograph food** (camera) or **Choose photo** (library). The photo is re-encoded in the browser and again on the server, with location and other metadata removed.
-   - If photo estimates are enabled, optionally say how much you ate, how it was cooked and anything hidden (oil, sauces), then tap **Estimate from photo**. On this server that takes about 20–60 s, and you can tap **Stop waiting** at any time. The estimate is a rough guess: it shows a range, what the model saw and its assumptions, and it fills in the fields for you to correct. Non-food photos get a clarification request, not numbers.
+   - If photo estimates are enabled (experimental), say **how much you ate** — a count ("2 eggs", "one slice") or grams ("about 200 g of rice") — then tap **Estimate from photo**. The model recognises the food, but it can't measure amounts from a photo, so without an amount it asks for one. Adding how it was cooked or anything hidden (oil, sauces) helps.
+   - For 34 common foods (fruit, eggs, rice, bread, pizza, chicken, fries, beans and others), calories and protein come from cited **USDA FoodData Central** values × your amount. For a count, it uses USDA's standard piece weight (e.g. a medium banana is 118 g). Anything else is shown as *the model's own guess* and can be well off.
+   - The estimate lists each item with its amount and source and gives a rough range, then fills in the fields for you to correct. Non-food photos, missing amounts and foods it can't judge get a question, not numbers.
+   - On this server an estimate takes about 35–60 s, sometimes over 2 minutes. You can tap **Stop waiting** at any time.
    - **Enter manually** works the same way without a photo. **Recent** fills the form from a past meal.
    - Nothing counts until you tap **Log meal** and the server confirms it. Double taps and retries never log twice.
    - Tap any meal to edit or delete it, or to move it to an earlier day.
@@ -112,6 +115,7 @@ npm test                                  # unit + API (isolated runtime/test st
 npm run test:e2e                          # browser: two accounts, 360/390/430 px, axe, offline, restart
 GT_E2E_LIVE_VISION=1 npm run test:e2e     # + a real estimate through the local vision server
 npm run test:live-vision                  # API-level live checks: food, non-food, timeout fallback, persistence
+node scripts/fetch-eval-photos.js && node test/live/vision-eval.js   # estimate-quality evaluation (public photos, USDA references)
 ```
 
 See `docs/BUILD-REPORT.md` for the actual results and what remains unverified (real push to a phone, the private HTTPS route, and the buddy's network access).
@@ -119,6 +123,9 @@ See `docs/BUILD-REPORT.md` for the actual results and what remains unverified (r
 ## Known limitations
 
 - **HEIC:** the server cannot decode HEIC (the prebuilt image library lacks HEVC). The browser converts photos to JPEG before upload. iOS Safari can do this, but browsers that can't decode HEIC get a clear message to pick the photo again, switch the camera to "Most Compatible", or log without a photo. HEIC conversion on a real iPhone has not been verified by the build.
-- **Photo estimates** come from a small 2B model on CPU. They are slow (about 20–60 s), they can be well off, and they make no accuracy guarantee. Treat them as a starting point.
+- **Photo estimates are experimental.** A small 2B model on CPU recognised simple foods well in a public-photo evaluation, but its own calorie numbers were unreliable (within ±25 % on only 3 of 6 reference cases), so they are no longer used for tabled foods.
+  - Results are only sourced when you state an amount and the food is one of the 34 tabled foods. Mixed or local dishes (e.g. jollof rice, egusi) are model guesses until they are added to the table from an authoritative source.
+  - Estimates are slow, run one at a time, and carry no accuracy guarantee.
+  - Details and the provider options are in `docs/VISION-EVALUATION.md`.
 - **Push** has been verified only at the server level (mock transport). Whether a real phone receives notifications, including on iPhone with the app closed, has not been tested.
 - Targets are estimates for healthy adults, not medical advice. They are not suitable during pregnancy, while breastfeeding, or with conditions that need prescribed nutrition.

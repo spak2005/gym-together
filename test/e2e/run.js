@@ -26,7 +26,7 @@ function check(name, fn) {
 // GT_E2E_LIVE_VISION=1 also drives a real estimate through the project-local
 // vision server (public sample image only); otherwise vision is disabled.
 const LIVE = process.env.GT_E2E_LIVE_VISION === '1';
-const SAMPLE = path.join(ROOT, 'runtime/vision/sample-candy.jpg');
+const SAMPLE = path.join(ROOT, 'runtime/test/vision-eval/banana.jpg'); // public Commons photo (scripts/fetch-eval-photos.js)
 const visionEnv = LIVE ? {
   GT_VISION_PROVIDER: 'openai-compatible', GT_VISION_BASE_URL: 'http://127.0.0.1:3018/v1', GT_VISION_MODEL: 'gym-local-vision',
   GT_VISION_API_KEY_FILE: 'runtime/vision/api-key', GT_VISION_TIMEOUT_MS: '180000', GT_VISION_TYPICAL_SECONDS: '40', GT_VISION_LABEL: 'on-server Qwen3-VL 2B',
@@ -210,7 +210,7 @@ try {
       await p.getByRole('button', { name: 'Choose photo' }).click();
       await (await chooser).setFiles(SAMPLE);
       await p.waitForURL(/#\/log/);
-      await p.getByLabel('How much did you eat?').fill('a small handful');
+      await p.getByLabel('How much did you eat?').fill('one banana');
       const t = Date.now();
       await p.getByRole('button', { name: 'Estimate from photo' }).click();
       await p.getByText(/Estimating… \d+ s/).waitFor();
@@ -219,7 +219,7 @@ try {
       const secs = ((Date.now() - t) / 1000).toFixed(1);
       assert.equal(await p.getByRole('button', { name: /Stop waiting/ }).count(), 0, 'stop button must hide once the estimate arrives');
       const kcalVal = await p.getByLabel('Calories').inputValue();
-      assert.match(kcalVal, /^\d+$/);
+      assert.equal(kcalVal, '105', '1 × USDA medium banana (118 g) × 89 kcal/100 g');
       await p.locator('.estimate').scrollIntoViewIfNeeded();
       await shot(p, '390-log-estimate');
       const a11y = await axe(p, 'log estimate');

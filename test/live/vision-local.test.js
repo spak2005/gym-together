@@ -14,6 +14,9 @@ import { Client, rid, signUp, startServer } from '../helpers.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const KEY = path.join(ROOT, 'runtime/vision/api-key');
+// Public Commons banana photo from scripts/fetch-eval-photos.js (a tabled food,
+// so the numbers must come from the cited USDA value); candy sample for timeouts.
+const FOOD = path.join(ROOT, 'runtime/test/vision-eval/banana.jpg');
 const SAMPLE = path.join(ROOT, 'runtime/vision/sample-candy.jpg');
 const BASE = process.env.GT_VISION_BASE_URL || 'http://127.0.0.1:3018/v1';
 const env = (extra = {}) => ({
@@ -25,7 +28,7 @@ const env = (extra = {}) => ({
   GT_VISION_LABEL: 'on-server Qwen3-VL 2B',
   ...extra,
 });
-const ready = fs.existsSync(KEY) && fs.existsSync(SAMPLE);
+const ready = fs.existsSync(KEY) && fs.existsSync(SAMPLE) && fs.existsSync(FOOD);
 const results = [];
 
 function form(buf) {
@@ -40,7 +43,7 @@ async function timed(fn) {
   return [r, (Date.now() - t) / 1000];
 }
 
-test('live: food photo → schema-valid editable estimate → confirmed meal persists across restart', { skip: !ready && 'local vision runtime not present', timeout: 600_000 }, async () => {
+test('live: banana photo + stated weight → USDA-backed editable estimate → confirmed meal persists across restart', { skip: !ready && 'local vision runtime not present', timeout: 600_000 }, async () => {
   const srv = await startServer({ env: env() });
   let dir = srv.dir;
   let cookie;
@@ -48,18 +51,23 @@ test('live: food photo → schema-valid editable estimate → confirmed meal per
   try {
     const c = await signUp(srv.origin, 'livevision');
     cookie = c.cookie;
-    const d = await c.req('POST', '/api/drafts', form(fs.readFileSync(SAMPLE)));
+    const d = await c.req('POST', '/api/drafts', form(fs.readFileSync(FOOD)));
     assert.equal(d.status, 201);
     assert.equal(d.body.vision.available, true);
-    const [est, secs] = await timed(() => c.post(`/api/drafts/${d.body.draft.id}/estimate`, { portion: 'a small handful', preparation: '', ingredients: '' }));
+    const [est, secs] = await timed(() => c.post(`/api/drafts/${d.body.draft.id}/estimate`, { portion: 'one banana, about 120 g', preparation: '', ingredients: '' }));
     assert.equal(est.status, 200, JSON.stringify(est.body));
     const e = est.body.draft.estimate;
-    results.push({ case: 'food (public candy sample)', seconds: secs, estimate: e });
+    results.push({ case: 'food (public Commons banana photo, "about 120 g")', seconds: secs, estimate: e });
     assert.equal(e.status, 'ok', `expected a food estimate, got ${JSON.stringify(e)}`);
     assert.ok(e.name.length > 0);
     for (const k of ['kcal', 'kcalLow', 'kcalHigh', 'proteinG']) assert.ok(Number.isInteger(e[k]) && e[k] >= 0, k);
     assert.ok(e.kcalLow <= e.kcal && e.kcal <= e.kcalHigh);
-    assert.ok(Array.isArray(e.assumptions));
+    assert.ok(Array.isArray(e.assumptions) && e.assumptions.length > 0);
+    assert.ok(Array.isArray(e.items) && e.items.length > 0, 'itemized estimate');
+    assert.ok(e.items.every((i) => i.grams > 0 && ['fdc', 'model'].includes(i.basis.split(':')[0])));
+    assert.ok(e.items.some((i) => i.gramsFrom === 'you' && i.grams === 120 && i.basis === 'fdc:173944'), 'stated grams × cited USDA banana');
+    assert.equal(e.kcal, Math.round(120 * 0.89));
+    assert.ok(e.kcal > 0 && e.kcalLow > 0);
     assert.equal(e.provider, 'on-server Qwen3-VL 2B');
     assert.equal((await c.get('/api/day')).body.totals.count, 0, 'an estimate is only a draft');
 
