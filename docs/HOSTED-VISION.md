@@ -9,8 +9,9 @@ confirmed on the provider account.
 ## Why
 
 The on-server model takes 36–79 s per photo on this CPU-only server and can
-handle only one photo at a time. A hosted model answers in seconds, and several
-people can get estimates at once.
+handle only one photo at a time. A hosted model is expected to be faster, and
+several people can get estimates at once. Its latency has **not been measured
+yet**; the evaluation below records it.
 
 ## What the adapter does (`server/vision-hosted.js`)
 
@@ -21,6 +22,17 @@ people can get estimates at once.
   image tokens (the 2,833 base plus one 5,667 tile); at `low` it is 2,833.
   Output is capped by `max_completion_tokens` (350 by default). The timeout
   is 20 s.
+  - Is 350 enough? The schema allows at most 4 items. The largest real
+    answer from the local model (36 saved outputs, 4 items, a 200-character
+    description) is about 297 pre-tokens. A schema-bounded worst case is
+    about 313. That fits under 350 but with little room, and strict mode
+    does not enforce the length limits. Nothing has been cut off so far (no
+    hosted answer exists yet), so the cap stays at 350.
+  - If the output is cut off (`finish_reason: "length"`), the adapter now
+    reports `truncated` instead of "unreadable", and the evaluation records
+    `finishReason` and `completion_tokens`. If that happens, raise
+    `GT_VISION_MAX_OUTPUT_TOKENS` (to 500, for example: about $0.00009 more
+    per worst case). That is a config change, not a code change.
 - Calories still come from the server's USDA table (`server/foods.js`). The
   model only identifies the foods. The same clarification questions are asked
   as with the local model.
@@ -81,21 +93,60 @@ fetched by `scripts/fetch-eval-photos.js`, never personal photos:
 5. breaded chicken with zucchini (mixed)
 6. spaghetti (mixed)
 
-It goes through the real app API with a throwaway runtime directory and one
-synthetic account.
+The 6 requests and $0.05 are a **total across all runs and both modes**. They
+are counted in a persistent, isolated SQLite ledger
+(`runtime/test/vision-eval/hosted-eval.db`, synthetic, never the production
+database). Every reserved request counts as an attempt; a later run sends only
+what remains, and nothing once the total is used.
+
+There are two modes:
+- **App API (default):** the real app over local HTTP (upload, estimate, one
+  synthetic account). Latency (`appMs`) includes the app.
+  - Before anything paid, it checks that this process can reach its own
+    loopback port.
+  - If Node's fetch here is routed through an environment proxy that does not
+    exempt 127.0.0.1, it refuses and suggests `--direct`.
+- **`--direct`:** the same hosted adapter (`createVision`, built the way the
+  app builds it) and the same app budget, called in-process, with the same
+  re-encoding as an upload.
+  - There is no local HTTP hop. Provider traffic still uses the environment's
+    normal egress path; nothing is bypassed.
+  - Latency is `adapterMs` (resize, request, response) and `providerMs` (the
+    provider round trip). This is **not** full-app latency.
+  - Each row also records the HTTP status, `usage`, `finishReason` and the
+    provider's model id.
 
 ```
 node scripts/fetch-eval-photos.js          # once; public fixtures into runtime/test/vision-eval/
-GT_HOSTED_EVAL_CONFIRM=1 GT_VISION_API_KEY_ENV=<VAR_SET_BY_GATEWAY> node test/live/hosted-eval.js
+GT_HOSTED_EVAL_CONFIRM=1 GT_VISION_API_KEY_ENV=<VAR_SET_BY_GATEWAY> node test/live/hosted-eval.js --direct
 ```
+
+**Round 11 gateway attempt.** It failed before any provider request
+(`UND_ERR_SOCKET`, `bytesRead 39`, remote port ≠ app port). The ledger had 0
+requests and $0 counted.
+- That signature is reproduced exactly when Node's fetch uses an environment
+  proxy (`NODE_USE_ENV_PROXY`/`--use-env-proxy` with `HTTP_PROXY`, without
+  `NO_PROXY=127.0.0.1`). The proxy accepts `CONNECT 127.0.0.1:<app port>` with
+  `HTTP/1.1 200 Connection established` (exactly 39 bytes), then closes the
+  tunnel.
+- It was not an origin or host mismatch. Test servers build their config from
+  an explicit env and ignore an inherited `GT_PUBLIC_ORIGIN`, and an origin
+  refusal would have been a complete 403 JSON response, not a closed socket.
+- Whether the gateway sets these variables could not be checked from here.
+  API mode now records the socket details and the app port, so a rerun
+  confirms it without spending anything.
+- The harness also lost that error (`"stopped": null`); it now records it.
 
 The script refuses to run without the confirmation flag and the named
 variable, and it never prints the key. It writes
-`runtime/test/vision-eval/hosted-results-*.json` (git-ignored). Each result
-records latency, estimate items, the USDA reference and the counted cost.
+`runtime/test/vision-eval/hosted-results-<mode>-*.json` (git-ignored). Each
+result records latency, estimate items, the USDA reference and the counted
+cost. It keeps only error codes: provider error messages can echo key
+fragments. No key, auth header or image is written.
 
 What to check before enabling:
-- all 6 requests answered within 20 s;
+- all 6 requests answered within the 20 s timeout (the latencies are whatever was measured; no figure is assumed);
+- no `finishReason: "length"`, and `completion_tokens` comfortably under 350;
 - foods identified and mapped to the USDA entries the stated amounts imply;
 - mixed plates either itemized or answered with a clarification question;
 - the counted total is below $0.05.
