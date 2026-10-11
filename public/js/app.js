@@ -1,5 +1,7 @@
 // App shell: session bootstrap, hash router, bottom navigation, live polling
 // that pauses when hidden, offline/update banner and service worker.
+// Signed-in people land on meal logging (#/log); the camera opens only when
+// they tap a photo button.
 import { api, ApiError } from './api.js';
 import { clear, h, icon, toast } from './dom.js';
 import { unsubscribeThisDevice } from './push.js';
@@ -21,7 +23,8 @@ const ROUTES = [
   { re: /^#\/onboarding$/, view: onboarding, nav: false, setup: true },
   { re: /^#\/today$/, view: today, tab: 'today' },
   { re: /^#\/day\/(\d{4}-\d{2}-\d{2})$/, view: today, tab: 'today', keys: ['date'] },
-  { re: /^#\/log(?:\/(\d{4}-\d{2}-\d{2}))?$/, view: log, nav: false, keys: ['date'] },
+  { re: /^#\/log$/, view: log, tab: 'log' },
+  { re: /^#\/log\/(\d{4}-\d{2}-\d{2})$/, view: log, nav: false, keys: ['date'] },
   { re: /^#\/meal\/(\d+)$/, view: log, nav: false, keys: ['mealId'] },
   { re: /^#\/trends$/, view: trends, tab: 'trends' },
   { re: /^#\/settings(?:\/([a-z]+))?$/, view: settings, tab: 'settings', keys: ['section'] },
@@ -30,7 +33,10 @@ const ROUTES = [
 ];
 
 // Only these in-app destinations may be restored after sign-in.
-const SAFE_NEXT = /^#\/(today|trends|settings(\/[a-z]+)?|buddy\/\d+|day\/\d{4}-\d{2}-\d{2}|invite\/[A-Za-z0-9_-]{20,64})$/;
+// Where a signed-in person starts: logging a meal.
+const HOME = '#/log';
+
+const SAFE_NEXT = /^#\/(log|today|trends|settings(\/[a-z]+)?|buddy\/\d+|day\/\d{4}-\d{2}-\d{2}|invite\/[A-Za-z0-9_-]{20,64})$/;
 
 export const app = {
   me: null, // { user, profile, today, target, vision }
@@ -53,7 +59,7 @@ export const app = {
     return app.me;
   },
 
-  takeNext(fallback = '#/today') {
+  takeNext(fallback = HOME) {
     const next = sessionStorage.getItem('gt_next');
     sessionStorage.removeItem('gt_next');
     return next && SAFE_NEXT.test(next) ? next : fallback;
@@ -107,13 +113,14 @@ export const app = {
 function renderNav(tab) {
   clear(nav);
   const items = [
+    ['log', '#/log', 'Log', 'camera'],
     ['today', '#/today', 'Today'],
     ['trends', '#/trends', 'Trends'],
     ['settings', '#/settings', 'Settings'],
   ];
   nav.append(
-    h('ul', null, items.map(([key, href, label]) =>
-      h('li', null, h('a', { href, 'aria-current': key === tab ? 'page' : null }, icon(key), h('span', null, label))),
+    h('ul', null, items.map(([key, href, label, iconName = key]) =>
+      h('li', null, h('a', { href, 'aria-current': key === tab ? 'page' : null }, icon(iconName), h('span', null, label))),
     )),
   );
   nav.hidden = false;
@@ -129,9 +136,10 @@ async function route() {
       // ignore
     }
   }
-  const hash = location.hash || '#/today';
+  if (!location.hash) return app.go(HOME, { replace: true });
+  const hash = location.hash;
   const match = ROUTES.map((r) => ({ r, m: r.re.exec(hash) })).find((x) => x.m);
-  if (!match) return app.go('#/today', { replace: true });
+  if (!match) return app.go(HOME, { replace: true });
   const { r, m } = match;
 
   if (!app.me && !r.public) {
@@ -140,7 +148,7 @@ async function route() {
   }
   if (app.me && r.public) return app.go(app.takeNext(), { replace: true });
   if (app.me && !app.me.profile && !r.setup) {
-    if (SAFE_NEXT.test(hash) && hash !== '#/today') sessionStorage.setItem('gt_next', hash);
+    if (SAFE_NEXT.test(hash) && hash !== HOME) sessionStorage.setItem('gt_next', hash);
     return app.go('#/onboarding', { replace: true });
   }
 

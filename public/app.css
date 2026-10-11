@@ -303,6 +303,7 @@ ul.plain li + li { margin-top: 6px; }
 .sticky-actions {
   position: sticky; bottom: 0; padding: 12px 0 calc(var(--safe-b) + 12px); background: linear-gradient(to top, var(--bg) 75%, transparent);
 }
+.page:not(.no-nav) .sticky-actions { bottom: calc(var(--nav-h) + var(--safe-b)); padding-bottom: 12px; }
 
 /* ---------- Trends chart (HTML columns) ---------- */
 .chart { position: relative; margin: 28px 0 0; }
@@ -341,7 +342,7 @@ ul.plain li + li { margin-top: 6px; }
   border-top: 1px solid var(--line);
   padding-bottom: var(--safe-b);
 }
-.nav ul { list-style: none; margin: 0 auto; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); max-width: 560px; }
+.nav ul { list-style: none; margin: 0 auto; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); max-width: 560px; }
 .nav a {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   height: var(--nav-h); color: var(--muted); text-decoration: none; font-size: 12px; font-weight: 600;

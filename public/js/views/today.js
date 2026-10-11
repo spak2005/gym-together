@@ -4,7 +4,10 @@ import { api } from '../api.js';
 import { add, h, icon, replace, toast } from '../dom.js';
 import { STATUS_LABEL, addDays, grams, kcal, longDate, phoneTimeZone, shortDate, timeIn } from '../format.js';
 
-export function photoPickers(app, date) {
+// File inputs are created only on tap, so the camera (and its permission
+// prompt) never opens on its own. With onPick/onManual the caller handles the
+// result in place (the Log screen); otherwise it opens the Log screen.
+export function photoPickers(app, date, { onPick, onManual } = {}) {
   const target = date ? `#/log/${date}` : '#/log';
   const pick = (capture) => {
     const fileInput = h('input', { type: 'file', accept: 'image/*', class: 'file-input', tabindex: '-1', 'aria-hidden': 'true' });
@@ -13,6 +16,7 @@ export function photoPickers(app, date) {
       const file = fileInput.files?.[0];
       fileInput.remove();
       if (!file) return;
+      if (onPick) return onPick(file);
       app.pending.photo = file;
       app.go(target);
     });
@@ -23,7 +27,9 @@ export function photoPickers(app, date) {
     h('button', { type: 'button', class: 'capture', onclick: () => pick(true) }, icon('camera'), 'Photograph food'),
     h('div', { class: 'capture-alt' },
       h('button', { type: 'button', class: 'btn', onclick: () => pick(false) }, 'Choose photo'),
-      h('a', { class: 'btn', href: target }, 'Enter manually'),
+      onManual
+        ? h('button', { type: 'button', class: 'btn', onclick: onManual }, 'Enter manually')
+        : h('a', { class: 'btn', href: target }, 'Enter manually'),
     ),
   );
 }

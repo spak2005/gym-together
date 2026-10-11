@@ -25,7 +25,7 @@ test('shell is served with strict security headers and revalidation', async () =
     assert.match(m.headers.get('content-type'), /application\/manifest\+json/);
     const manifest = await m.json();
     assert.equal(manifest.display, 'standalone');
-    assert.equal(manifest.start_url, '/#/today');
+    assert.equal(manifest.start_url, '/#/log');
     assert.ok(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
     for (const icon of manifest.icons) assert.equal((await fetch(srv.origin + icon.src)).status, 200);
     const sw = await fetch(srv.origin + '/sw.js');

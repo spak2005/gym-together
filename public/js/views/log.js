@@ -1,9 +1,12 @@
-// Log a meal (photo or manual) or edit one. A draft never counts; the meal is
-// logged only when "Log meal" succeeds on the server. Retries reuse the same
-// request id, so a double tap or flaky network can't log it twice.
+// Log a meal (photo or manual) or edit one. This is also the signed-in start
+// screen (#/log): big photo buttons first, then one short editable form that
+// is the single confirmation. A draft never counts; the meal is logged only
+// when "Log meal" succeeds on the server. Retries reuse the same request id,
+// so a double tap or flaky network can't log it twice.
 import { api, ApiError, newRequestId } from '../api.js';
 import { add, clear, confirmButton, field, h, icon, input, showFieldErrors, toast, unitInput } from '../dom.js';
 import { addDays, grams, kcal, shortDate } from '../format.js';
+import { photoPickers } from './today.js';
 
 const MAX_EDGE = 1600;
 
@@ -44,9 +47,11 @@ export async function render({ root, params, app, isCurrent }) {
   const requestId = newRequestId();
   let draft = null;
   let reuse = false;
-  const backTo = presetDate ? `#/day/${presetDate}` : '#/today';
+  // The start screen (tab bar visible) versus a log opened for a past day or an edit.
+  const landing = !editing && !params.date;
+  const backTo = presetDate ? `#/day/${presetDate}` : landing ? '#/log' : '#/today';
 
-  const page = h('div', { class: 'page no-nav' });
+  const page = h('div', { class: landing ? 'page' : 'page no-nav' });
   root.append(page);
 
   // ----- Fields -----
@@ -60,8 +65,9 @@ export async function render({ root, params, app, isCurrent }) {
   const submit = h('button', { class: 'btn primary block', type: 'submit' }, editing ? 'Save changes' : 'Log meal');
 
   const whenSummary = presetDate ? `For ${shortDate(presetDate)}` : 'Now';
-  const when = h('details', { class: 'disclosure', open: !!presetDate && !editing },
-    h('summary', null, editing ? 'Change day or time' : `When: ${whenSummary} · change`),
+  const when = h('details', { class: 'disclosure', open: (!!presetDate && !editing) || !!editing?.serving },
+    h('summary', null, editing ? 'Amount, day or time' : `${whenSummary} · amount, day or time`),
+    h('div', { style: { marginTop: '12px' } }, field('Amount you ate (optional)', serving)),
     h('div', { class: 'grid-2', style: { marginTop: '12px' } },
       field('Day', dateIn),
       field('Time (optional)', timeIn)),
@@ -240,6 +246,8 @@ export async function render({ root, params, app, isCurrent }) {
 
   async function upload(blob) {
     clear(photoBox);
+    pickers?.remove();
+    discardBtn.hidden = false;
     const url = URL.createObjectURL(blob);
     const overlay = h('span', { class: 'overlay', role: 'status' }, 'Uploading photo…');
     const img = h('img', { src: url, alt: 'Your meal photo' });
@@ -292,7 +300,6 @@ export async function render({ root, params, app, isCurrent }) {
     estimateBox,
     recentBox,
     field('What did you eat?', name),
-    field('Amount you ate', serving),
     h('div', { class: 'grid-2' }, field('Calories', kcalIn), field('Protein', proteinIn)),
     when,
     formErr,
@@ -366,18 +373,27 @@ export async function render({ root, params, app, isCurrent }) {
     app.go(editing ? (editing.localDate === today ? '#/today' : `#/day/${editing.localDate}`) : backTo);
   };
 
+  const discardBtn = h('button', { type: 'button', class: 'btn ghost block', onclick: discard, hidden: landing && !photoFile }, 'Discard');
+  const pickers = landing && !photoFile
+    ? h('div', { style: { marginBottom: '20px' } }, photoPickers(app, null, {
+      onPick: async (file) => upload(await prepareImage(file)),
+      onManual: () => name.focus(),
+    }))
+    : null;
+
   add(page, 
     h('div', { class: 'topbar' },
-      h('button', { class: 'back', type: 'button', 'aria-label': editing ? 'Back without saving' : 'Discard and go back', onclick: discard }, icon('back')),
+      landing ? null : h('button', { class: 'back', type: 'button', 'aria-label': editing ? 'Back without saving' : 'Discard and go back', onclick: discard }, icon('back')),
       h('h1', { class: 'grow' }, editing ? 'Edit meal' : photoFile ? 'Your meal' : 'Log a meal'),
     ),
+    pickers,
     editing?.photoUrl ? h('div', { class: 'photo-preview', style: { marginBottom: '16px' } }, h('img', { src: editing.photoUrl, alt: 'Meal photo' })) : null,
     editing?.estimate ? h('p', { class: 'small muted', style: { marginBottom: '12px' } },
       `Originally estimated from the photo at about ${kcal(editing.estimate.kcal)} kcal and ${grams(editing.estimate.proteinG)} g protein.`) : null,
     form,
-    editing ? null : h('button', { type: 'button', class: 'btn ghost block', onclick: discard }, 'Discard'),
+    editing ? null : discardBtn,
   );
 
   if (photoFile) upload(await prepareImage(photoFile));
-  else if (!editing) name.focus();
+  else if (!editing && !landing) name.focus(); // no keyboard pop-up on the start screen
 }

@@ -3,7 +3,7 @@
   "short_name": "Gym Together",
   "description": "A quiet shared food log for two friends.",
   "id": "/",
-  "start_url": "/#/today",
+  "start_url": "/#/log",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",

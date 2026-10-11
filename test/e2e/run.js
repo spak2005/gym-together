@@ -53,6 +53,15 @@ async function phone(width, height = 844) {
         return orig(...a);
       };
     }
+    // Camera access: only a tapped file input may open it; getUserMedia is never used.
+    window.__cameraRequests = 0;
+    if (navigator.mediaDevices?.getUserMedia) {
+      const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = (...a) => {
+        window.__cameraRequests++;
+        return gum(...a);
+      };
+    }
   });
   const page = await ctx.newPage();
   page.on('request', (r) => {
@@ -130,9 +139,35 @@ try {
     await shot(p, '390-onboarding-3');
     const a11y = await axe(p, 'onboarding targets');
     await p.getByRole('button', { name: 'Save and start' }).click();
-    await p.waitForURL(/#\/today/);
+    await p.waitForURL(/#\/log$/);
     return a11y;
   });
+
+  for (const w of [360, 390, 430]) {
+    await check(`Signed-in start at ${w}px is Log: photo action dominant, nothing opened without a tap`, async () => {
+      await A.page.setViewportSize({ width: w, height: 844 });
+      await A.page.goto(base + '/');
+      await A.page.waitForURL(/#\/log$/);
+      const cap = A.page.getByRole('button', { name: 'Photograph food' });
+      await cap.waitFor();
+      const box = await cap.boundingBox();
+      assert.ok(box.height >= 64 && box.width >= w - 48 && box.y < 200, `capture ${box.width}×${box.height} at y=${box.y}`);
+      await A.page.getByLabel('What did you eat?').waitFor();
+      assert.equal(await A.page.getByLabel('Amount you ate (optional)').isVisible(), false, 'single short form: extras folded away');
+      assert.equal(await A.page.locator('.nav a[aria-current="page"]').innerText(), 'Log');
+      for (const tab of ['Today', 'Trends', 'Settings']) await A.page.locator('.nav').getByRole('link', { name: tab }).waitFor();
+      const opened = await A.page.evaluate(() => ({ cam: window.__cameraRequests, perm: window.__permissionRequests, files: document.querySelectorAll('input[type=file]').length, focus: document.activeElement?.tagName }));
+      assert.deepEqual(opened, { cam: 0, perm: 0, files: 0, focus: 'H1' }, 'no camera, file picker, permission prompt or keyboard on load');
+      for (const b of await A.page.locator('button:visible, a.btn:visible, .nav a').all()) {
+        const bb = await b.boundingBox();
+        if (bb) assert.ok(bb.height >= 40, `small tap target ${await b.innerText()} ${bb.height}`);
+      }
+      await noOverflow(A.page);
+      await shot(A.page, `${w}-log-start`);
+      return `capture ${Math.round(box.width)}×${Math.round(box.height)} at y=${Math.round(box.y)}; ${JSON.stringify(opened)}`;
+    });
+  }
+  await check('Log start a11y (axe)', () => axe(A.page, 'log start'));
 
   for (const w of [360, 390, 430]) {
     await check(`Today at ${w}px: capture action dominant, no horizontal overflow`, async () => {
@@ -162,7 +197,8 @@ try {
     await p.getByRole('link', { name: 'Enter manually' }).click();
     await p.waitForURL(/#\/log/);
     await p.getByLabel('What did you eat?').fill('Synthetic oats');
-    await p.getByLabel('Amount you ate').fill('1 bowl');
+    await p.getByText(/amount, day or time/).click();
+    await p.getByLabel('Amount you ate (optional)').fill('1 bowl');
     await p.getByLabel('Calories').fill('650');
     await p.getByLabel('Protein').fill('30');
     await shot(p, '390-log-manual');
@@ -285,7 +321,7 @@ try {
     await p.getByLabel('Protein each day').fill('120');
     await shot(p, '360-onboarding-manual');
     await p.getByRole('button', { name: 'Save and start' }).click();
-    await p.waitForURL(/#\/today/);
+    await p.waitForURL(/#\/log$/);
   });
 
   await check('A creates an invite link; B redeems it', async () => {
