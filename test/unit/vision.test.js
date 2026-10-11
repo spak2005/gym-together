@@ -1,25 +1,33 @@
-// Vision adapter: disabled by default; when configured, every provider failure
-// mode becomes a clear error and nothing invented reaches the user. Uses an
-// in-process fake fetch (a test double, not a real provider). The real local
-// provider is exercised separately in test/live/vision-local.test.js.
+// Vision adapter: disabled by default; when configured, the model only
+// identifies foods and amounts, and the server calculates energy/protein from
+// cited USDA values (or the model's flagged guess). Every provider failure
+// mode becomes a clear error. Uses an in-process fake fetch (a test double).
+// The real local provider is exercised in test/live/.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { createVision, validateEstimate, VisionError, ESTIMATE_SCHEMA } from '../../server/vision.js';
+import { FOODS, findFood } from '../../server/foods.js';
 
 const cfg = (vision) => ({ vision: { provider: 'openai-compatible', baseUrl: 'https://vision.invalid/v1', model: 'test-model', apiKeyFile: '', timeoutMs: 200, label: '', ...vision } });
 const reply = (content, status = 200) => async () => new Response(JSON.stringify({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) } }] }), { status });
 const jpeg = await sharp({ create: { width: 2000, height: 1500, channels: 3, background: '#a06030' } }).jpeg().toBuffer();
-const food = { visible: 'rice and beans on a plate', is_food: true, name: 'Rice and beans', serving: 'one plate', kcal_low: 520, kcal: 640, kcal_high: 780, protein_g: 22, assumptions: ['Assumed 1 tbsp oil'] };
+const item = (o) => ({ name: 'banana', match: 'banana', grams: 118, grams_from_person: true, kcal_per_100g: 50, protein_per_100g: 1, ...o });
+const food = { visible: 'a banana on a white background', is_food: true, added_fat_or_sauce_likely: false, items: [item()] };
 
-test('disabled by default: truthful status and no estimate', async () => {
-  const v = createVision({ vision: { provider: 'disabled' } });
-  assert.equal(v.status().available, false);
-  assert.match(v.status().reason, /No photo-estimate provider/);
-  await assert.rejects(v.estimate({ jpeg, context: {} }), (e) => e instanceof VisionError && e.code === 'disabled');
+test('reference table: cited, plausible, strict name matching', () => {
+  assert.ok(FOODS.length >= 25);
+  assert.equal(findFood('fried_egg', 'omelette').key, 'omelette', 'a wrong key falls back to the exact name');
+  for (const f of FOODS) {
+    assert.ok(Number.isInteger(f.fdcId) && f.fdcId > 100000, f.key);
+    assert.ok(f.kcal > 0 && f.kcal <= 900 && f.protein >= 0 && f.protein * 4 <= f.kcal * 1.05 + 5, f.key);
+  }
+  assert.equal(findFood('other', 'White Rice').key, 'white_rice');
+  assert.equal(findFood('other', 'jollof rice'), null, 'no fuzzy borrowing for mixed dishes');
+  assert.equal(findFood('other', 'chicken'), null, 'ambiguous generic names are not matched');
 });
 
-test('valid output becomes an editable estimate; request is schema-constrained, config-owned, downscaled', async () => {
+test('recognised food + stated grams: energy comes from the cited USDA value, not the model', async () => {
   let seen;
   const v = createVision(cfg({ label: 'Local test model' }), {
     fetchImpl: async (url, init) => {
@@ -27,28 +35,79 @@ test('valid output becomes an editable estimate; request is schema-constrained, 
       return reply(food)();
     },
   });
-  const e = await v.estimate({ jpeg, context: { portion: 'all of it', answer: 'cooked in butter' } });
-  assert.deepEqual(e, { status: 'ok', name: 'Rice and beans', serving: 'one plate', kcal: 640, kcalLow: 520, kcalHigh: 780, proteinG: 22, assumptions: ['Assumed 1 tbsp oil'], seen: 'rice and beans on a plate', provider: 'Local test model' });
+  const e = await v.estimate({ jpeg, context: { portion: 'one medium banana, about 118 g' } });
+  assert.equal(e.status, 'ok');
+  assert.equal(e.kcal, 105); // 118 g × 89 kcal/100 g (fdc 173944), not the model's 50
+  assert.equal(e.proteinG, 1);
+  assert.deepEqual(e.items, [{ name: 'banana', grams: 118, gramsFrom: 'you', basis: 'fdc:173944', kcal: 105, proteinG: 1.3 }]);
+  assert.ok(e.kcalLow < 105 && e.kcalHigh > 105 && e.kcalHigh - e.kcalLow <= 40);
+  assert.match(e.assumptions[0], /118 g \(your amount\).*#173944/);
+  assert.equal(e.provider, 'Local test model');
   assert.equal(seen.url, 'https://vision.invalid/v1/chat/completions');
   assert.equal(seen.init.redirect, 'error');
   assert.deepEqual(seen.body.response_format.json_schema.schema, ESTIMATE_SCHEMA);
-  const text = seen.body.messages[1].content[0].text;
-  assert.match(text, /Portion eaten \(user\): all of it/);
-  assert.match(text, /More detail \(user\): cooked in butter/);
+  assert.match(seen.body.messages[1].content[0].text, /Portion eaten \(user\): one medium banana/);
   const sent = Buffer.from(seen.body.messages[1].content[1].image_url.url.split(',')[1], 'base64');
-  const meta = await sharp(sent).metadata();
-  assert.equal(Math.max(meta.width, meta.height), 768);
+  assert.equal(Math.max((await sharp(sent).metadata()).width, (await sharp(sent).metadata()).height), 768);
+});
+
+test('unrecognised food or guessed grams: flagged as the model’s guess with a wider range', () => {
+  const e = validateEstimate({ ...food, added_fat_or_sauce_likely: true, items: [item({ name: 'jollof rice', match: 'other', grams: 300, grams_from_person: false, kcal_per_100g: 160, protein_per_100g: 3 })] });
+  assert.equal(e.kcal, 480);
+  assert.equal(e.items[0].basis, 'model');
+  assert.match(e.assumptions[0], /guessed from the photo.*model’s own guess.*not from a reference/);
+  assert.ok(e.kcalHigh - e.kcalLow > 400, 'guessed grams + model density → wide range');
+  assert.ok(e.assumptions.some((a) => /Oil, butter or sauce/.test(a)));
+});
+
+test('one stated amount copied onto every part of a dish is counted once, as the main item', () => {
+  const e = validateEstimate({ ...food, items: [
+    item({ name: 'breaded chicken breast', match: 'chicken_breast', grams: 150, kcal_per_100g: 120, protein_per_100g: 13 }),
+    item({ name: 'zucchini', match: 'zucchini', grams: 150, kcal_per_100g: 20, protein_per_100g: 1 }),
+  ] }, { portion: 'one breaded chicken breast, about 150 g, and some zucchini' });
+  assert.equal(e.items.length, 1);
+  assert.deepEqual([e.items[0].grams, e.items[0].basis], [150, 'fdc:171477']);
+  assert.equal(e.kcal, Math.round(150 * 1.65));
+  assert.ok(e.assumptions.some((a) => /applied once, to breaded chicken breast; zucchini was not added on top/.test(a)));
+  // The same weight typed twice is two real amounts, not a copy.
+  const two = validateEstimate({ ...food, items: [
+    item({ name: 'white rice', match: 'white_rice', grams: 150 }),
+    item({ name: 'chicken breast', match: 'chicken_breast', grams: 150 }),
+  ] }, { portion: '150 g rice and 150 g chicken breast' });
+  assert.equal(two.items.length, 2);
+  assert.equal(two.kcal, Math.round(150 * 1.3 + 150 * 1.65));
+});
+
+test('missing amounts ask for clarification; partial amounts are reported, not invented', () => {
+  const none = validateEstimate({ ...food, items: [item({ grams: 0, grams_from_person: false })] });
+  assert.equal(none.status, 'needs_clarification');
+  assert.match(none.question, /How much did you eat/);
+  const part = validateEstimate({ ...food, items: [item(), item({ name: 'lettuce', match: 'other', grams: 0, grams_from_person: false, kcal_per_100g: 15, protein_per_100g: 1 })] });
+  assert.equal(part.status, 'ok');
+  assert.ok(part.assumptions.some((a) => /Not counted \(amount unclear, low in energy\): lettuce\.$/.test(a)));
+  const placeholder = validateEstimate({ ...food, items: [item(), item({ name: 'other', match: 'other', grams: 0, grams_from_person: false, kcal_per_100g: 0, protein_per_100g: 0 })] });
+  assert.ok(!placeholder.assumptions.some((a) => /Not counted/.test(a)), 'placeholder names are not listed');
+  // An energy-dense item without an amount is asked about, never silently dropped.
+  const fries = validateEstimate({ ...food, items: [item({ name: 'fried_egg', match: 'fried_egg', count: 1, grams: 0 }), item({ name: 'fries', match: 'french_fries', grams: 0, grams_from_person: false })] }, { portion: 'one fried egg and a medium serving of fries' });
+  assert.equal(fries.status, 'needs_clarification');
+  assert.match(fries.question, /How much fries did you eat/);
+});
+
+test('non-food photos ask for clarification instead of guessing', () => {
+  const r = validateEstimate({ visible: 'a blue wall', is_food: false, items: [], added_fat_or_sauce_likely: false });
+  assert.equal(r.status, 'needs_clarification');
+  assert.match(r.question, /doesn’t look like food/);
+  assert.equal(r.seen, 'a blue wall');
 });
 
 test('malformed, nonsensical, error, timeout and unreachable responses are rejected clearly', async () => {
   const cases = [
     [reply('not json at all'), 'malformed'],
     [reply({ status: 'ok' }), 'malformed'],
-    [reply({ ...food, kcal: 'lots' }), 'nonsense'],
-    [reply({ ...food, kcal_low: 150, kcal: 200, kcal_high: 250, protein_g: 90 }), 'nonsense'], // protein kcal > total
-    [reply({ ...food, kcal_low: 8000, kcal: 9000, kcal_high: 9500 }), 'nonsense'],
-    [reply({ ...food, kcal_low: 600, kcal: 500, kcal_high: 700 }), 'nonsense'], // outside its own range
-    [reply({ ...food, kcal: -5, kcal_low: 0 }), 'nonsense'],
+    [reply({ ...food, items: [item({ grams: 'lots' })] }), 'malformed'],
+    [reply({ ...food, items: [item({ match: 'other', name: 'mystery', kcal_per_100g: 100, protein_per_100g: 60 })] }), 'nonsense'], // protein energy > total
+    [reply({ ...food, items: [item({ grams: 2000 }), item({ name: 'more', grams: 1500 })] }), 'nonsense'], // > 3 kg
+    [reply({ ...food, items: [item({ grams: -5 })] }), 'malformed'],
     [async () => new Response('busy', { status: 503 }), 'provider_error'],
     [(url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))), 'timeout'],
     [async () => { throw new TypeError('fetch failed'); }, 'unreachable'],
@@ -59,11 +118,11 @@ test('malformed, nonsensical, error, timeout and unreachable responses are rejec
   }
 });
 
-test('non-food photos ask for clarification instead of guessing', () => {
-  const r = validateEstimate({ ...food, is_food: false, visible: 'a blue wall', kcal: 0, kcal_low: 0, kcal_high: 0, protein_g: 0 });
-  assert.equal(r.status, 'needs_clarification');
-  assert.match(r.question, /doesn’t look like food/);
-  assert.equal(r.seen, 'a blue wall');
+test('disabled by default: truthful status and no estimate', async () => {
+  const v = createVision({ vision: { provider: 'disabled' } });
+  assert.equal(v.status().available, false);
+  assert.match(v.status().reason, /No photo-estimate provider/);
+  await assert.rejects(v.estimate({ jpeg, context: {} }), (e) => e instanceof VisionError && e.code === 'disabled');
 });
 
 test('requests run one at a time; excess requests are refused as busy; outages pause availability', async () => {
@@ -80,11 +139,9 @@ test('requests run one at a time; excess requests are refused as busy; outages p
       return reply(food)();
     },
   });
-  const runs = Array.from({ length: 5 }, () => v.estimate({ jpeg, context: {} }).then(() => 'ok', (e) => e.code));
-  const outcomes = await Promise.all(runs);
+  const outcomes = await Promise.all(Array.from({ length: 5 }, () => v.estimate({ jpeg, context: {} }).then(() => 'ok', (e) => e.code)));
   assert.equal(maxActive, 1);
   assert.deepEqual(outcomes, ['ok', 'ok', 'ok', 'busy', 'busy']);
-
   const down = createVision(cfg(), { clock: () => now, fetchImpl: async () => { throw new TypeError('fetch failed'); } });
   await assert.rejects(down.estimate({ jpeg, context: {} }));
   assert.equal(down.status().available, false);
@@ -92,10 +149,60 @@ test('requests run one at a time; excess requests are refused as busy; outages p
   assert.equal(down.status().available, true);
 });
 
-test('text cut off by the schema length cap ends cleanly', () => {
-  const long = 'The photo does not show any other food, such as a plate, bowl, or sauce, so the serving size is estimated based on the visible amount of the '.padEnd(160, 'x').slice(0, 158) + " '";
-  const r = validateEstimate({ ...food, assumptions: [long, 'Short and complete.'] });
-  assert.ok(r.assumptions[0].endsWith('\u2026'));
-  assert.ok(!/['"]\u2026$/.test(r.assumptions[0]));
-  assert.equal(r.assumptions[1], 'Short and complete.');
+test('long model descriptions are cut cleanly', () => {
+  const r = validateEstimate({ ...food, visible: 'A white plate with a fried egg and a pile of french fries. The egg is on the right, and the fries are on the left. A spoon and a napkin are on the right side of the plate. The plate is on a brown wooden table next to a glass of water and ' });
+  assert.ok(r.seen.endsWith('…'));
+  assert.ok(r.seen.length <= 201);
+});
+
+test('a stated count uses the USDA standard piece weight, not the model’s conversion', () => {
+  const e = validateEstimate({ ...food, items: [item({ name: 'fried eggs', match: 'fried_egg', count: 2, grams: 200, kcal_per_100g: 130, protein_per_100g: 6 })] }, { portion: 'two fried eggs' });
+  assert.equal(e.items[0].grams, 92); // 2 × 46 g (USDA "1 large egg"), not the model's 200 g
+  assert.equal(e.items[0].gramsFrom, 'count');
+  assert.equal(e.kcal, Math.round(92 * 1.96));
+  assert.match(e.assumptions[0], /2 × 46 g = 92 g .*USDA standard portion “1 large egg”; real pieces vary/);
+});
+
+test('amount wording sets the allowance: grams < count < description < photo', () => {
+  const width = (ctx, o) => {
+    const e = validateEstimate({ ...food, items: [item(o)] }, ctx);
+    return (e.kcalHigh - e.kcalLow) / e.kcal;
+  };
+  const grams = width({ portion: 'about 118 g' }, {});
+  const count = width({ portion: 'one banana' }, { count: 1 });
+  const described = width({ portion: 'a big one' }, {});
+  const photo = width({}, { grams_from_person: false });
+  assert.ok(grams < count && count < described && described < photo, JSON.stringify({ grams, count, described, photo }));
+  const e = validateEstimate({ ...food, items: [item()] }, { portion: 'a big one' });
+  assert.match(e.assumptions[0], /your description, converted to grams by the model/);
+});
+
+test('a wrong reference pick by the model is ignored when the name does not fit', () => {
+  const e = validateEstimate({ ...food, items: [item({ name: 'grilled zucchini', match: 'ground_beef', grams: 80, kcal_per_100g: 20, protein_per_100g: 1 })] }, { portion: 'about 80 g' });
+  assert.equal(e.items[0].basis, 'fdc:169292'); // zucchini by exact name, not ground beef 174033
+  const f = validateEstimate({ ...food, items: [item({ name: 'plantain chips', match: 'banana', grams: 50, kcal_per_100g: 500, protein_per_100g: 2 })] }, { portion: '50 g' });
+  assert.equal(f.items[0].basis, 'model');
+});
+
+test('amount resolution: typed weight beats count; count works even when the model gave 0 g; lone weight fills a lone item', () => {
+  const both = validateEstimate({ ...food, items: [item({ name: 'apple', match: 'apple', count: 1, grams: 180 })] }, { portion: 'one medium apple, about 180 g' });
+  assert.deepEqual([both.items[0].grams, both.items[0].gramsFrom], [180, 'you']);
+  const countOnly = validateEstimate({ ...food, items: [item({ count: 1, grams: 0 })] }, { portion: 'one banana' });
+  assert.deepEqual([countOnly.status, countOnly.items[0].grams, countOnly.items[0].gramsFrom], ['ok', 118, 'count']);
+  const lone = validateEstimate({ ...food, items: [item({ name: 'spaghetti bolognese', match: 'other', grams: 0, kcal_per_100g: 150, protein_per_100g: 7 })] }, { portion: 'the whole plate, about 350 g' });
+  assert.deepEqual([lone.status, lone.items[0].grams, lone.items[0].gramsFrom], ['ok', 350, 'you']);
+  const plate = validateEstimate({ ...food, items: [
+    item({ name: 'spaghetti_meat_sauce', match: 'spaghetti_meat_sauce', grams: 0, grams_from_person: false }),
+    item({ name: 'cheese_pizza', match: 'cheese_pizza', grams: 0, grams_from_person: false }),
+  ] }, { portion: 'the whole plate, about 350 g' });
+  assert.deepEqual([plate.status, plate.items.length, plate.items[0].grams, plate.items[0].basis], ['ok', 1, 350, 'fdc:172089']);
+  assert.ok(plate.assumptions.some((a) => /one amount for the whole plate.*cheese pizza/.test(a)));
+  const vague = validateEstimate({ ...food, items: [item({ name: 'rice', match: 'white_rice', count: 0, grams: 0 })] }, { portion: 'the whole bowl' });
+  assert.equal(vague.status, 'needs_clarification');
+});
+
+test('an unreferenced food rated near 0 kcal is never shown as a 0 kcal estimate', () => {
+  const e = validateEstimate({ ...food, items: [item({ name: 'sweets', match: 'other', grams: 30, kcal_per_100g: 0, protein_per_100g: 0 })] }, { portion: 'about 30 g of sweets' });
+  assert.equal(e.status, 'needs_clarification');
+  assert.match(e.question, /couldn’t judge the calories in sweets/);
 });

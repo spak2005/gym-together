@@ -1,0 +1,71 @@
+// Small reference table for photo estimates: energy (kcal) and protein (g)
+// per 100 g as prepared, from USDA FoodData Central, SR Legacy release
+// 2018-04 (public domain; fdcId cited per row, extracted from the official
+// CSV download). Used only when the model clearly identifies one of these
+// foods; everything else falls back to the model's own (flagged) guess.
+// Values describe a typical preparation, not any particular plate. `piece`
+// is the USDA standard portion weight used when someone states a count
+// ("2 eggs"); pieces vary in size, so counts get a wider allowance than grams.
+
+export const FOOD_SOURCE = 'USDA FoodData Central (SR Legacy 2018-04)';
+
+export const FOODS = [
+  { key: 'banana', fdcId: 173944, label: "banana", kcal: 89, protein: 1.09, piece: { g: 118, label: '1 medium (7" to 7-7/8" long)' }, names: ["banana", "bananas"] },
+  { key: 'apple', fdcId: 171688, label: "apple", kcal: 52, protein: 0.26, piece: { g: 182, label: '1 medium (3" dia)' }, names: ["apple", "apples", "red apple", "green apple"] },
+  { key: 'white_rice', fdcId: 168878, label: "plain white rice, cooked", kcal: 130, protein: 2.69, names: ["rice", "white rice", "plain rice", "steamed rice", "boiled rice", "cooked rice", "bowl of rice"] },
+  { key: 'brown_rice', fdcId: 169704, label: "brown rice, cooked", kcal: 123, protein: 2.74, names: ["brown rice"] },
+  { key: 'cheese_pizza', fdcId: 173292, label: "cheese pizza", kcal: 266, protein: 11.39, piece: { g: 107, label: '1 slice (14" pizza)' }, names: ["pizza", "cheese pizza", "pizza slice", "slice of pizza", "margherita pizza"] },
+  { key: 'fried_egg', fdcId: 173423, label: "fried egg", kcal: 196, protein: 13.61, piece: { g: 46, label: '1 large egg' }, names: ["fried egg", "fried eggs"] },
+  { key: 'boiled_egg', fdcId: 173424, label: "hard-boiled egg", kcal: 155, protein: 12.58, piece: { g: 50, label: '1 large egg' }, names: ["boiled egg", "boiled eggs", "hard-boiled egg", "hard boiled egg"] },
+  { key: 'scrambled_egg', fdcId: 172187, label: "scrambled egg", kcal: 149, protein: 9.99, piece: { g: 61, label: '1 large egg' }, names: ["scrambled egg", "scrambled eggs"] },
+  { key: 'omelette', fdcId: 172185, label: "plain omelette", kcal: 154, protein: 10.57, piece: { g: 61, label: '1 large egg' }, names: ["omelette", "omelet", "plain omelette", "egg omelette"] },
+  { key: 'french_fries', fdcId: 169836, label: "french fries", kcal: 289, protein: 3.49, names: ["fries", "french fries", "potato fries"] },
+  { key: 'chicken_breast', fdcId: 171477, label: "chicken breast, roasted, no skin", kcal: 165, protein: 31.02, piece: { g: 172, label: '1 breast, bone and skin removed (2 × the USDA half-breast of 86 g)' }, names: ["chicken breast", "grilled chicken", "roast chicken breast"] },
+  { key: 'chicken_thigh', fdcId: 172388, label: "chicken thigh, roasted, no skin", kcal: 179, protein: 24.76, piece: { g: 116, label: '1 thigh without skin' }, names: ["chicken thigh", "chicken thighs"] },
+  { key: 'white_bread', fdcId: 174924, label: "white bread", kcal: 266, protein: 8.85, piece: { g: 29, label: '1 slice' }, names: ["bread", "white bread", "sandwich bread"] },
+  { key: 'wholewheat_bread', fdcId: 172688, label: "whole-wheat bread", kcal: 252, protein: 12.45, piece: { g: 32, label: '1 slice' }, names: ["whole wheat bread", "wholewheat bread", "brown bread", "wholemeal bread"] },
+  { key: 'oatmeal', fdcId: 173905, label: "oatmeal/porridge made with water", kcal: 71, protein: 2.54, names: ["oatmeal", "porridge"] },
+  { key: 'whole_milk', fdcId: 171265, label: "whole milk", kcal: 61, protein: 3.15, names: ["milk", "whole milk", "glass of milk"] },
+  { key: 'plain_yogurt', fdcId: 171284, label: "plain whole-milk yogurt", kcal: 61, protein: 3.47, names: ["yogurt", "yoghurt", "plain yogurt"] },
+  { key: 'greek_yogurt', fdcId: 171304, label: "plain Greek yogurt, whole milk", kcal: 97, protein: 9, names: ["greek yogurt", "greek yoghurt"] },
+  { key: 'pasta', fdcId: 169737, label: "plain pasta, cooked", kcal: 158, protein: 5.8, names: ["pasta", "plain pasta", "macaroni"] },
+  { key: 'spaghetti_meat_sauce', fdcId: 172089, label: "spaghetti with meat sauce", kcal: 90, protein: 5.05, names: ["spaghetti bolognese", "spaghetti with meat sauce", "bolognese", "pasta bolognese"] },
+  { key: 'boiled_potato', fdcId: 170440, label: "boiled potato", kcal: 86, protein: 1.71, piece: { g: 167, label: '1 medium (2-1/4" to 3-1/4" dia)' }, names: ["boiled potato", "boiled potatoes"] },
+  { key: 'sweet_potato', fdcId: 168483, label: "baked sweet potato", kcal: 90, protein: 2.01, piece: { g: 114, label: '1 medium (2" dia, 5" long, raw)' }, names: ["sweet potato", "sweet potatoes"] },
+  { key: 'black_beans', fdcId: 173735, label: "black beans, cooked", kcal: 132, protein: 8.86, names: ["black beans"] },
+  { key: 'lentils', fdcId: 172421, label: "lentils, cooked", kcal: 116, protein: 9.02, names: ["lentils", "dal", "dhal"] },
+  { key: 'ground_beef', fdcId: 174033, label: "ground beef 85% lean, cooked", kcal: 232, protein: 24.62, piece: { g: 83, label: '1 patty (from 1/4 lb raw)' }, names: ["ground beef", "minced beef", "beef mince", "burger patty", "beef patty"] },
+  { key: 'salmon', fdcId: 175168, label: "salmon, cooked", kcal: 206, protein: 22.1, names: ["salmon", "salmon fillet"] },
+  { key: 'peanut_butter', fdcId: 172470, label: "peanut butter", kcal: 598, protein: 22.21, names: ["peanut butter"] },
+  { key: 'avocado', fdcId: 171705, label: "avocado", kcal: 160, protein: 2, piece: { g: 201, label: '1 avocado' }, names: ["avocado", "avocados"] },
+  { key: 'orange', fdcId: 169097, label: "orange", kcal: 47, protein: 0.94, piece: { g: 131, label: '1 fruit (2-5/8" dia)' }, names: ["orange", "oranges"] },
+  { key: 'fried_plantain', fdcId: 168200, label: "fried ripe plantain", kcal: 236, protein: 1.42, names: ["fried plantain", "dodo"] },
+  { key: 'yam', fdcId: 170072, label: "yam, boiled", kcal: 116, protein: 1.49, names: ["yam", "boiled yam"] },
+  { key: 'broccoli', fdcId: 169967, label: "broccoli, boiled", kcal: 35, protein: 2.38, names: ["broccoli"] },
+  { key: 'zucchini', fdcId: 169292, label: "zucchini, cooked", kcal: 15, protein: 1.14, names: ["zucchini", "courgette", "grilled zucchini"] },
+  { key: 'almonds', fdcId: 170567, label: "almonds", kcal: 579, protein: 21.15, names: ["almonds"] },
+];
+
+const byKey = new Map(FOODS.map((f) => [f.key, f]));
+const byName = new Map(FOODS.flatMap((f) => f.names.map((n) => [n, f])));
+
+export const FOOD_KEYS = FOODS.map((f) => f.key);
+
+const normalize = (s) => String(s || '').toLowerCase().replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+const GENERIC = new Set(['cooked', 'fried', 'boiled', 'baked', 'roasted', 'grilled', 'plain', 'with', 'and', 'of', 'the', 'a', 'no', 'skin', 'whole', 'slice', 'raw']);
+const words = (s) => normalize(String(s).replace(/_/g, ' ')).split(' ').filter((w) => w && !GENERIC.has(w));
+
+// The model's chosen key is accepted only if the item's own name shares a
+// real word with that food (a small model sometimes picks a wrong entry, e.g.
+// "grilled zucchini" → ground beef). Otherwise only an exact name match
+// counts. No fuzzy matching: "jollof rice" must not borrow plain rice values.
+export function findFood(match, name) {
+  const keyed = byKey.get(match);
+  if (keyed) {
+    const nameWords = new Set(words(name));
+    const foodWords = [keyed.key, keyed.label, ...keyed.names].flatMap(words);
+    if (foodWords.some((w) => nameWords.has(w) || nameWords.has(w.replace(/s$/, '')) || nameWords.has(`${w}s`))) return keyed;
+  }
+  return byName.get(normalize(name)) || null;
+}

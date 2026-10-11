@@ -59,6 +59,7 @@ export function loadConfig(env = process.env, overrides = {}) {
       timeoutMs: int(env.GT_VISION_TIMEOUT_MS, 45000),
       label: env.GT_VISION_LABEL || '',
       typicalSeconds: int(env.GT_VISION_TYPICAL_SECONDS, 0),
+      debugRaw: env.GT_VISION_DEBUG_RAW === '1',
     },
     trustProxy: env.GT_TRUST_PROXY === '1',
     ...overrides,

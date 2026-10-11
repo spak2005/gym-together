@@ -89,7 +89,7 @@ export async function render({ root, params, app, isCurrent }) {
       return;
     }
     const ctx = draft.context || {};
-    const portion = input({ name: 'portion', maxlength: 200, value: ctx.portion || '', placeholder: 'e.g. ate about half' });
+    const portion = input({ name: 'portion', maxlength: 200, value: ctx.portion || '', placeholder: 'e.g. 2 eggs, about 200 g of rice' });
     const prep = input({ name: 'preparation', maxlength: 200, value: ctx.preparation || '', placeholder: 'e.g. fried in oil, grilled' });
     const ingr = input({ name: 'ingredients', maxlength: 300, value: ctx.ingredients || '', placeholder: 'e.g. sauce has cream' });
     const answer = input({ name: 'answer', maxlength: 200 });
@@ -139,12 +139,12 @@ export async function render({ root, params, app, isCurrent }) {
     add(estimateBox, h('div', { class: 'stack' },
       est?.status === 'ok'
         ? h('div', { class: 'estimate stack-sm', role: 'status' },
-          h('p', { class: 'eyebrow' }, `Rough estimate from photo${est.provider ? ` · ${est.provider}` : ''} — check before logging`),
+          h('p', { class: 'eyebrow' }, `Rough estimate — check before logging`),
           h('p', null, h('strong', null, est.name), est.serving ? ` · ${est.serving}` : ''),
           h('p', { class: 'num' }, `About ${kcal(est.kcal)} kcal (could be ${kcal(est.kcalLow)}–${kcal(est.kcalHigh)}) · ${grams(est.proteinG)} g protein`),
           est.seen ? h('p', { class: 'small ink2' }, `It saw: ${est.seen}`) : null,
           est.assumptions?.length ? h('ul', { class: 'plain' }, est.assumptions.map((a) => h('li', null, a))) : null,
-          h('p', { class: 'small muted' }, 'A small model made this guess from the photo, so it can be well off. The numbers are filled in below — change them to match what you actually ate.'))
+          h('p', { class: 'small muted' }, `Food identified by ${est.provider || 'the model'} (experimental); amounts come from what you typed where you gave them. Calories use USDA reference values for common foods, otherwise the model\u2019s own guess, which can be well off. The numbers are filled in below \u2014 change them to match what you actually ate.`))
         : null,
       est?.status === 'needs_clarification'
         ? h('div', { class: 'notice stack-sm' }, h('p', null, est.question),
@@ -152,10 +152,10 @@ export async function render({ root, params, app, isCurrent }) {
           field('Describe what you ate', answer))
         : null,
       draft.estimateStatus === 'failed' && draft.estimateError ? h('div', { class: 'form-error' }, draft.estimateError) : null,
-      h('details', { class: 'disclosure', open: !est },
-        h('summary', null, 'Add details for a better estimate (optional)'),
+      field('How much did you eat?', portion, { hint: 'Counts or grams make the estimate far more reliable \u2014 plate size alone can\u2019t tell the amount.' }),
+      h('details', { class: 'disclosure', open: !est && !!(ctx.preparation || ctx.ingredients) },
+        h('summary', null, 'More details (optional)'),
         h('div', { class: 'stack', style: { marginTop: '12px' } },
-          field('How much did you eat?', portion, { hint: 'Plate size alone can’t tell the amount.' }),
           field('How was it cooked?', prep),
           field('Anything hidden?', ingr, { hint: 'Oils, butter, sauces or dressings aren’t visible in photos.' }))),
       go,
