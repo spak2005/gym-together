@@ -125,6 +125,34 @@ test('an answer cut off by the output cap is "truncated", still billed, and not 
   assert.deepEqual(rows(db), [{ status: 'settled', reserved_micro: 1710, actual_micro: Math.ceil(9000 * 0.15 + 350 * 0.6) }]);
 });
 
+// Headers arrive, then the body stalls (and this stream ignores abort signals).
+const stalledBody = () => async () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"choices":[')); } }), { status: 200, headers: { 'content-type': 'application/json' } });
+
+test('the timeout covers reading the body: stalled after headers → timeout, counted, no retry', async () => {
+  const db = memDb();
+  let calls = 0;
+  const v = createHostedVision(cfg({ timeoutMs: 150 }), { budget: budgetFor(db), fetchImpl: async (...a) => { calls++; return stalledBody()(...a); } });
+  const t = Date.now();
+  await assert.rejects(v.estimate({ jpeg, context: {}, userId: 1 }), (e) => e.code === 'timeout');
+  assert.ok(Date.now() - t < 2000, `bounded (${Date.now() - t} ms)`);
+  assert.equal(calls, 1);
+  assert.equal(rows(db)[0].status, 'unknown');
+});
+
+test('cancel while the body is being read, and oversized answers, end cleanly', async () => {
+  const db = memDb();
+  const ctl = new AbortController();
+  const v = createHostedVision(cfg({ timeoutMs: 5000 }), { budget: budgetFor(db), fetchImpl: async (...a) => {
+    setTimeout(() => ctl.abort(), 50);
+    return stalledBody()(...a);
+  } });
+  await assert.rejects(v.estimate({ jpeg, context: {}, userId: 1, signal: ctl.signal }), (e) => e.code === 'cancelled');
+  assert.equal(rows(db)[0].status, 'unknown', 'already sent: may be charged');
+  const big = createHostedVision(cfg(), { budget: budgetFor(db), fetchImpl: reply(200, { pad: 'x'.repeat(300 * 1024) }) });
+  await assert.rejects(big.estimate({ jpeg, context: {}, userId: 2 }), (e) => e.code === 'malformed');
+  assert.deepEqual(rows(db)[1], { status: 'settled', reserved_micro: 1710, actual_micro: 1710 });
+});
+
 test('key sources: one only (a leftover local key file is refused), names validated', () => {
   const b = budgetFor(memDb());
   assert.throws(() => createHostedVision(cfg({ apiKeyFile: '/tmp/local-model-key' }), { budget: b }), /not both/);

@@ -24,6 +24,7 @@ const MAX_WAITING = 6;
 const SEND_EDGE = 512;
 const AUTH_PAUSE_MS = 10 * 60_000;
 const BILLING_PAUSE_MS = 30 * 60_000;
+const MAX_RESPONSE_BYTES = 256 * 1024;
 
 // OpenAI strict mode: every object closed and fully required; length/range
 // keywords are dropped here and enforced again by validateEstimate.
@@ -43,6 +44,37 @@ export function strictSchema(schema = ESTIMATE_SCHEMA) {
     return out;
   };
   return walk(schema);
+}
+
+// Reads a response body as text, stopping on abort (even if the body stream
+// itself ignores the signal) and refusing oversized answers.
+async function readBounded(res, signal) {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  aborted.catch(() => {});
+  const chunks = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), aborted]);
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_RESPONSE_BYTES) throw Object.assign(new Error('response too large'), { code: 'too_large' });
+      chunks.push(value);
+    }
+  } catch (err) {
+    reader.cancel().catch(() => {});
+    throw err;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now, budget = null, env = process.env } = {}) {
@@ -115,10 +147,11 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
     const onCancel = () => controller.abort();
     signal?.addEventListener('abort', onCancel, { once: true });
     if (signal?.aborted) onCancel();
-    let res;
-    let sent = false;
+    // One timer bounds the whole exchange: connecting, headers AND reading
+    // the body. A provider that sends headers and then stalls still times out.
+    let res = null;
+    let text = null;
     try {
-      sent = true;
       res = await fetchImpl(endpoint, {
         method: 'POST',
         redirect: 'error',
@@ -139,12 +172,19 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
           ],
         }),
       });
+      text = await readBounded(res, controller.signal);
     } catch (err) {
-      // Sent but no answer: the provider may have charged, so keep it counted.
-      if (sent) budget.unknown(reservation);
-      if (err.name === 'AbortError' && !timedOut) throw new VisionError('cancelled', 'The estimate was cancelled.');
-      if (err.name === 'AbortError') throw new VisionError('timeout', 'The estimate took too long. Try again or enter the numbers yourself.');
-      throw new VisionError('unreachable', 'The estimate service could not be reached. Enter the numbers yourself.');
+      const why = err.name === 'AbortError' ? (timedOut ? 'timeout' : 'cancelled') : err.code === 'too_large' ? 'too_large' : 'unreachable';
+      if (!res || res.ok) {
+        // Sent and possibly charged without a usable answer: keep it counted.
+        if (why === 'too_large') budget.settle(reservation, undefined);
+        else budget.unknown(reservation);
+        if (why === 'cancelled') throw new VisionError('cancelled', 'The estimate was cancelled.');
+        if (why === 'timeout') throw new VisionError('timeout', 'The estimate took too long. Try again or enter the numbers yourself.');
+        if (why === 'too_large') throw new VisionError('malformed', 'The estimate came back unreadable. Enter the numbers yourself.');
+        throw new VisionError('unreachable', 'The estimate service could not be reached. Enter the numbers yourself.');
+      }
+      text = null; // an error status: classified by status below
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onCancel);
@@ -152,7 +192,7 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
 
     let body = null;
     try {
-      body = await res.json();
+      body = text ? JSON.parse(text) : null;
     } catch {
       body = null;
     }

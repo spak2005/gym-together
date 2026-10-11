@@ -112,21 +112,29 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
   let obs = {};
   // Observe the provider exchange: timing, status, usage and finish reason.
   // Never the request headers or body (key and image), never error messages.
+  // The copy of the body is read in the background, so observing can never
+  // hold up or outlive the adapter's own timeout; it is collected afterwards
+  // with a short bound.
   const observed = async (url, init) => {
     const t0 = performance.now();
     const res = await fetchImpl(url, init);
     obs.httpStatus = res.status;
-    try {
-      const j = await res.clone().json();
+    obs.headersMs = Math.round(performance.now() - t0);
+    obs.pending = res.clone().text().then((t) => {
+      const j = JSON.parse(t);
       obs.usage = j.usage ? { prompt_tokens: j.usage.prompt_tokens, completion_tokens: j.usage.completion_tokens } : null;
       obs.finishReason = j.choices?.[0]?.finish_reason ?? null;
       obs.providerModel = typeof j.model === 'string' ? j.model : null;
       obs.providerErrorCode = j.error?.code || j.error?.type || null;
-    } catch {
+    }).catch(() => {
       obs.unreadableBody = true;
-    }
-    obs.providerMs = Math.round(performance.now() - t0);
+    });
     return res;
+  };
+  const collect = async () => {
+    const { pending } = obs;
+    delete obs.pending;
+    if (pending) await Promise.race([pending, new Promise((r) => setTimeout(r, 1000).unref())]);
   };
   const before = ledgerTotals(db);
   try {
@@ -149,10 +157,12 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
       } catch (err) {
         error = err.code ? { code: err.code, message: err.message } : safeError(err);
       }
+      const adapterMs = Math.round(performance.now() - t0);
+      await collect();
       const spend = db.prepare('SELECT status, reserved_micro, actual_micro FROM vision_spend ORDER BY id DESC LIMIT 1').get();
       const ref = reference(cs);
       const row = {
-        case: key, portion: cs.portion, adapterMs: Math.round(performance.now() - t0), ...obs, error,
+        case: key, portion: cs.portion, adapterMs, ...obs, error,
         estimateStatus: est?.status ?? null, kcal: est?.kcal ?? null, kcalLow: est?.kcalLow ?? null, kcalHigh: est?.kcalHigh ?? null,
         proteinG: est?.proteinG ?? null, question: est?.question ?? null,
         items: (est?.items || []).map((i) => ({ name: i.name, grams: i.grams, basis: i.basis, gramsFrom: i.gramsFrom })),

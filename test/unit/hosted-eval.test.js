@@ -81,7 +81,7 @@ test('--direct: the app\'s hosted adapter and budget in-process; usage, latency 
   assert.equal(r.httpStatus, 200);
   assert.equal(r.finishReason, 'stop');
   assert.deepEqual(r.usage, { prompt_tokens: 8800, completion_tokens: 110 });
-  assert.ok(Number.isInteger(r.adapterMs) && Number.isInteger(r.providerMs));
+  assert.ok(Number.isInteger(r.adapterMs) && Number.isInteger(r.headersMs));
   assert.equal(r.spend.status, 'settled');
   assert.equal(r.spend.actual_micro, Math.ceil(8800 * 0.15 + 110 * 0.6));
   assert.equal(s.limits.maxOutputTokens, 350);
