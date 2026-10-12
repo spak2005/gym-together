@@ -51,7 +51,7 @@ Example systemd **user** units are in `ops/`:
 - `gym-together.service.example` (the app, via `scripts/run.sh`);
 - `gym-together-vision.service.example` (the loopback llama.cpp server; 2 threads, 1 slot, key read from a file).
 
-On the review server, the coordinator runs both as user units (`gym-together.service`, `gym-together-vision.service`). The temporary Cloudflare quick tunnel runs as a separate process, not as a unit. Health check: `curl -s http://127.0.0.1:3017/api/health` → `{"ok":true}`.
+On the review server, the coordinator runs both as user units (`gym-together.service`, `gym-together-vision.service`). The temporary Cloudflare quick tunnel runs as its own supervised user unit, `gym-together-tunnel.service` (`ops/gym-together-tunnel.service.example`, `ops/quick-tunnel.sh`). It restarts on exit with bounded backoff and no longer depends on the shell that started it. **Its trycloudflare.com hostname still changes whenever cloudflared really restarts** (crash, reboot, unit restart); the current one is in `runtime/quick-tunnel-url` and the journal. Health check: `curl -s http://127.0.0.1:3017/api/health` → `{"ok":true}`.
 
 ### Public HTTPS: Vercel front end + this server as the backend
 

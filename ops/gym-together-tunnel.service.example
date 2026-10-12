@@ -1,0 +1,48 @@
+# Supervised TEMPORARY public HTTPS for the loopback app via a Cloudflare
+# quick tunnel (ops/quick-tunnel.sh). No account, token or secret is involved.
+#
+# Install as a systemd USER unit (the user has lingering enabled, so it runs
+# without a login session and is independent of any shell or task):
+#   cp ops/gym-together-tunnel.service.example ~/.config/systemd/user/gym-together-tunnel.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now gym-together-tunnel.service
+#   cat runtime/quick-tunnel-url        # or: journalctl --user -u gym-together-tunnel | grep 'tunnel URL'
+#
+# LIMITATION: every real restart of cloudflared (crash, reboot, `systemctl
+# restart`) gets a NEW random trycloudflare.com hostname. Supervision keeps
+# the tunnel up; it does not keep the hostname. Point the front end at the new
+# URL after any restart. A stable hostname needs a named tunnel with a domain
+# (account credentials); that is deliberately not done here.
+[Unit]
+Description=Gym Together temporary quick tunnel (hostname changes on restart)
+Wants=network-online.target
+After=network-online.target gym-together.service
+# Bounded retries: at most 6 starts in 15 minutes, then systemd stops trying
+# (visible as failed; `systemctl --user reset-failed` + start to resume).
+StartLimitIntervalSec=900
+StartLimitBurst=6
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/.openclaw/workspace/gym-together
+# The project-local release binary, refused if its digest differs from the
+# one recorded when it was downloaded from the official release.
+Environment=GT_CLOUDFLARED=/home/ubuntu/.openclaw/workspace/gym-together/.build-control/bin/cloudflared
+Environment=GT_CLOUDFLARED_SHA256=d33ff2d14475178d2012c2c56beba87389ac5ded27649519f198a7d3134a99db
+Environment=GT_PORT=3017
+ExecStart=/home/ubuntu/.openclaw/workspace/gym-together/ops/quick-tunnel.sh
+# Restart whenever it stops (a closed tunnel leaves the app unreachable),
+# backing off 10 s → 5 min.
+Restart=always
+RestartSec=10
+RestartSteps=5
+RestartMaxDelaySec=300
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=gym-together-tunnel
+
+[Install]
+WantedBy=default.target
