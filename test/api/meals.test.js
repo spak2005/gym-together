@@ -243,7 +243,7 @@ test('recent meals are offered for reuse; reuse logs only when confirmed', async
     const c = await signUp(srv.origin, 'recent');
     await c.post('/api/meals', { requestId: rid(), name: 'Synthetic porridge', serving: '1 bowl', kcal: 350, proteinG: 12 });
     const r = await c.get('/api/recent-meals');
-    assert.deepEqual(r.body.recent, [{ name: 'Synthetic porridge', serving: '1 bowl', kcal: 350, proteinG: 12 }]);
+    assert.deepEqual(r.body.recent, [{ name: 'Synthetic porridge', serving: '1 bowl', kcal: 350, proteinG: 12, carbsG: null }]);
     assert.equal((await day(c)).totals.count, 1, 'listing recent meals logs nothing');
     const again = await c.post('/api/meals', { requestId: rid(), name: 'Synthetic porridge', serving: '1 bowl', kcal: 350, proteinG: 12, reuse: true });
     assert.equal(again.body.meal.source, 'reuse');

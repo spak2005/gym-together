@@ -3,7 +3,7 @@
 import { HttpError, Reply } from '../http.js';
 import { transaction } from '../db.js';
 import { randomToken, sha256 } from '../auth.js';
-import { calorieStatus, dayTotals, goalHolds, mealView, targetFor } from '../ledger.js';
+import { calorieStatus, carbTarget, carbsConsumed, carbsRemaining, dayTotals, goalHolds, mealView, targetFor } from '../ledger.js';
 import { localDateOf } from '../time.js';
 import { bool, idParam, limit } from '../validate.js';
 
@@ -22,7 +22,8 @@ function grantView(g) {
 }
 
 // Everything a viewer may currently see about the owner's local day. Hidden
-// targets never appear, not even as a status or ratio.
+// targets never appear, not even as a status, ratio or "remaining" — that
+// includes the carbohydrate goal, which is part of the targets.
 export function buddyDay(db, link, ownerId, viewerId, now) {
   const g = db.prepare('SELECT * FROM share_grants WHERE owner_id = ? AND viewer_id = ? AND link_id = ?').get(ownerId, viewerId, link.id);
   const owner = db
@@ -40,15 +41,22 @@ export function buddyDay(db, link, ownerId, viewerId, now) {
   const totals = dayTotals(db, ownerId, date);
   const target = targetFor(db, ownerId, date);
   if (g.share_progress) {
-    out.progress = { mealCount: totals.count, kcal: totals.kcal, proteinG: totals.protein };
+    // Consumed carbohydrate is progress data: the known subtotal and coverage only.
+    const c = carbsConsumed(totals);
+    out.progress = { mealCount: totals.count, kcal: totals.kcal, proteinG: totals.protein, carbsKnownG: c.knownG, mealsWithoutCarbs: c.mealsWithoutCarbs };
     // Milestones say only that a goal holds now, never the target or a ratio.
     out.goalsReached = db.prepare('SELECT goal FROM goal_events WHERE user_id = ? AND local_date = ?').all(ownerId, date)
       .map((r) => r.goal)
       .filter((goal) => goalHolds(goal, totals, target));
   }
   if (g.share_targets && target) {
-    out.target = { kcalLow: target.kcal_low, kcalHigh: target.kcal_high, proteinG: target.protein_g };
-    if (g.share_progress) out.status = calorieStatus(totals, target);
+    // Weight is private, so no g/kg; the budget flag is the owner's own business.
+    const carbs = carbTarget(target);
+    out.target = { kcalLow: target.kcal_low, kcalHigh: target.kcal_high, proteinG: target.protein_g, carbsG: carbs.g };
+    if (g.share_progress) {
+      out.status = calorieStatus(totals, target);
+      out.carbsRemaining = carbsRemaining(carbs, carbsConsumed(totals));
+    }
   }
   if (g.share_meals) {
     out.meals = db
@@ -56,7 +64,7 @@ export function buddyDay(db, link, ownerId, viewerId, now) {
       .all(ownerId, date)
       .map((m) => {
         const v = mealView(m);
-        return { id: v.id, name: v.name, serving: v.serving, kcal: v.kcal, proteinG: v.proteinG, consumedAt: v.consumedAt, photoUrl: v.photoUrl };
+        return { id: v.id, name: v.name, serving: v.serving, kcal: v.kcal, proteinG: v.proteinG, carbsG: v.carbsG, consumedAt: v.consumedAt, photoUrl: v.photoUrl };
       });
   }
   return out;

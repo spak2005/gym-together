@@ -3,6 +3,7 @@
 // jobs, so a meal, its goal event and its push jobs commit or roll back together.
 import { transaction } from './db.js';
 import { localDateOf } from './time.js';
+import { autoCarbs, carbBudgetFlag, CARB_METHOD } from './nutrition.js';
 
 const OUTBOX_TTL_MS = 12 * 3600_000;
 
@@ -18,11 +19,58 @@ export function targetFor(db, userId, localDate) {
 export function dayTotals(db, userId, localDate) {
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS count, COALESCE(SUM(kcal), 0) AS kcal, COALESCE(SUM(protein_g), 0) AS protein
+      `SELECT COUNT(*) AS count, COALESCE(SUM(kcal), 0) AS kcal, COALESCE(SUM(protein_g), 0) AS protein,
+         COALESCE(SUM(carbs_g), 0) AS carbs, COUNT(carbs_g) AS carbs_known
        FROM meals WHERE user_id = ? AND local_date = ? AND deleted_at IS NULL`,
     )
     .get(userId, localDate);
-  return { count: row.count, kcal: row.kcal, protein: row.protein };
+  return { count: row.count, kcal: row.kcal, protein: row.protein, carbs: row.carbs, carbsKnown: row.carbs_known };
+}
+
+// Carbohydrate consumed so far: the known subtotal and how many meals have no
+// carb value. With unknown meals the true total is at least the subtotal.
+export function carbsConsumed(totals) {
+  return {
+    knownG: Math.round(totals.carbs * 10) / 10,
+    mealsWithCarbs: totals.carbsKnown,
+    mealsWithoutCarbs: totals.count - totals.carbsKnown,
+    complete: totals.count > 0 && totals.carbsKnown === totals.count,
+  };
+}
+
+// The carbohydrate goal of a target version. Legacy versions (carbs_mode
+// NULL) and 'auto' derive it from that version's own calories and protein,
+// so no stored history is rewritten. g/kg only when a weight is known.
+export function carbTarget(t, weightKg = null) {
+  if (!t) return null;
+  const budget = { kcalLow: t.kcal_low, kcalHigh: t.kcal_high, proteinG: t.protein_g };
+  const manual = t.carbs_mode === 'manual' && t.carbs_g != null;
+  let g = null;
+  let reason = null;
+  if (manual) g = t.carbs_g;
+  else {
+    const a = autoCarbs(budget);
+    if (a.ok) g = a.carbsG;
+    else reason = a.reason;
+  }
+  return {
+    g,
+    mode: manual ? 'manual' : 'auto',
+    method: manual ? 'manual' : CARB_METHOD,
+    reason, // why there is no automatic target (null when there is one)
+    flag: g === null ? null : carbBudgetFlag(budget, g),
+    gPerKg: g !== null && weightKg ? Math.round((g / weightKg) * 10) / 10 : null,
+  };
+}
+
+// Remaining carbohydrate: exact only when every meal of the day has a value.
+// With unknown meals it is an upper bound ("at most"); with nothing logged
+// there is no consumed figure at all.
+export function carbsRemaining(target, consumed) {
+  if (!target || target.g === null) return null;
+  if (consumed.mealsWithCarbs + consumed.mealsWithoutCarbs === 0) return { g: target.g, exact: false, nothingLogged: true };
+  const left = Math.round((target.g - consumed.knownG) * 10) / 10;
+  return { g: left, exact: consumed.complete, atMost: !consumed.complete, nothingLogged: false };
 }
 
 export function calorieStatus(totals, target) {
@@ -118,6 +166,7 @@ export function mealView(row) {
     serving: row.serving,
     kcal: row.kcal,
     proteinG: row.protein_g,
+    carbsG: row.carbs_g ?? null, // null = unknown, 0 = known zero
     source: row.source,
     localDate: row.local_date,
     timezone: row.timezone,

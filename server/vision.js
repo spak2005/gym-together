@@ -306,6 +306,11 @@ export function validateEstimate(raw, context = {}) {
   let low = 0;
   let high = 0;
   let protein = 0;
+  // Carbohydrate comes only from the USDA reference rows. The model is never
+  // asked for it and it is never worked out from calories or protein, so the
+  // total is known only when every counted item matched a reference.
+  let carbs = 0;
+  let carbsKnown = true;
   const lines = [];
   const out = [];
   for (const i of items) {
@@ -317,6 +322,9 @@ export function validateEstimate(raw, context = {}) {
     }
     const ik = (i.grams * k100) / 100;
     const ip = (i.grams * p100) / 100;
+    const ic = ref && Number.isFinite(ref.carbs) ? (i.grams * ref.carbs) / 100 : null;
+    if (ic === null) carbsKnown = false;
+    else carbs += ic;
     const f = allowance(source, !!ref);
     kcal += ik;
     protein += ip;
@@ -329,10 +337,10 @@ export function validateEstimate(raw, context = {}) {
       photo: `about ${i.grams} g, guessed from the photo`,
     }[source];
     const basis = ref
-      ? `${FOOD_SOURCE} #${ref.fdcId} \u201c${ref.label}\u201d: ${ref.kcal} kcal, ${g1(ref.protein)} g protein per 100 g`
+      ? `${FOOD_SOURCE} #${ref.fdcId} \u201c${ref.label}\u201d: ${ref.kcal} kcal, ${g1(ref.protein)} g protein, ${g1(ref.carbs)} g carbohydrate per 100 g`
       : `the model\u2019s own guess of ${Math.round(k100)} kcal, ${g1(p100)} g protein per 100 g (not from a reference)`;
     lines.push(`${i.name.replace(/_/g, ' ')}: ${amount} \u00d7 ${basis}.`);
-    out.push({ name: i.name.replace(/_/g, ' '), grams: i.grams, gramsFrom: { weight: 'you', count: 'count', described: 'description', photo: 'photo' }[source], basis: ref ? `fdc:${ref.fdcId}` : 'model', kcal: Math.round(ik), proteinG: g1(ip) });
+    out.push({ name: i.name.replace(/_/g, ' '), grams: i.grams, gramsFrom: { weight: 'you', count: 'count', described: 'description', photo: 'photo' }[source], basis: ref ? `fdc:${ref.fdcId}` : 'model', kcal: Math.round(ik), proteinG: g1(ip), carbsG: ic === null ? null : g1(ic) });
   }
   if (raw.added_fat_or_sauce_likely) {
     high *= 1.15;
@@ -341,6 +349,7 @@ export function validateEstimate(raw, context = {}) {
   const unnamed = new Set(['other', 'food', 'item', '']);
   const smallNames = [...new Set(unsized.map((i) => i.name.replace(/_/g, ' ')).filter((n) => !unnamed.has(n.toLowerCase())))];
   if (smallNames.length) notes.push(`Not counted (amount unclear, low in energy): ${smallNames.join(', ')}.`);
+  if (!carbsKnown) notes.push('Carbohydrate not estimated: at least one item is not in the reference table. Add it yourself if you know it.');
   notes.push('The range is a rough allowance (narrower when you give amounts and the food matches a reference), not a measured error.');
 
   const k = Math.round(kcal);
@@ -353,6 +362,7 @@ export function validateEstimate(raw, context = {}) {
     kcalLow: Math.min(k, round(low, 5)),
     kcalHigh: Math.max(k, round(high, 5)),
     proteinG: Math.round(protein),
+    carbsG: carbsKnown ? Math.round(carbs) : null, // null = unknown (older estimates have no field)
     items: out,
     notes,
     assumptions: [...lines, ...notes],

@@ -39,7 +39,8 @@ test('recognised food + stated grams: energy comes from the cited USDA value, no
   assert.equal(e.status, 'ok');
   assert.equal(e.kcal, 105); // 118 g × 89 kcal/100 g (fdc 173944), not the model's 50
   assert.equal(e.proteinG, 1);
-  assert.deepEqual(e.items, [{ name: 'banana', grams: 118, gramsFrom: 'you', basis: 'fdc:173944', kcal: 105, proteinG: 1.3 }]);
+  assert.deepEqual(e.items, [{ name: 'banana', grams: 118, gramsFrom: 'you', basis: 'fdc:173944', kcal: 105, proteinG: 1.3, carbsG: 27 }]);
+  assert.equal(e.carbsG, 27, '118 g × 22.84 g/100 g (USDA #173944), rounded at the end');
   assert.ok(e.kcalLow < 105 && e.kcalHigh > 105 && e.kcalHigh - e.kcalLow <= 40);
   assert.match(e.assumptions[0], /118 g \(your amount\).*#173944/);
   assert.equal(e.provider, 'Local test model');

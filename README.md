@@ -90,9 +90,10 @@ Details, limits, current evidence and the per-deploy checklist are in `docs/DEPL
    - The estimate lists each item with its amount and source and gives a rough range, then fills in the fields for you to correct. Non-food photos, missing amounts, foods it can't judge, prepared versions of a tabled food (breaded, fried, creamy, in sauce…), and one amount that could belong to several foods all get a short question, not numbers. **Enter manually** is always available.
    - On this server an estimate takes about 35–60 s, sometimes over 2 minutes. You can tap **Stop waiting** at any time.
    - **Enter manually** works the same way without a photo. **Recent** fills the form from a past meal.
+   - **Carbs** are optional per meal. Leave the field blank if you don't know them: the meal then counts as *unknown*, not 0. Photo estimates fill them in only from the USDA reference values.
    - Nothing counts until you tap **Log meal** and the server confirms it. Double taps and retries never log twice.
    - Tap any meal to edit or delete it, or to move it to an earlier day.
-4. **Today** shows calories against your range (*Below / In range / Above* — neutral wording, no shaming and no "eat more" race) and protein against your target. Reaching the protein target or entering your range from below shows a small, one-time note for that day.
+4. **Today** shows calories against your range (*Below / In range / Above* — neutral wording, no shaming and no "eat more" race) and protein against your target, plus carbs against a daily carb goal. The goal is worked out from your own calorie and protein targets (30% of the range midpoint left for fat), or is a number you set in Settings. Remaining carbs are exact only when every meal has a carb value; otherwise the app says "at most". See [docs/CARBOHYDRATE-GOAL.md](docs/CARBOHYDRATE-GOAL.md). Reaching the protein target or entering your range from below shows a small, one-time note for that day.
 5. **Trends** shows 7 or 28 days of calories and protein against each day's own targets:
    - Days with no entries are shown as gaps ("unknown"), not zero, and are left out of averages.
    - Weight logging is optional and visible only to you. It never changes targets by itself.

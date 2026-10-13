@@ -5,10 +5,10 @@ import { randomToken } from '../auth.js';
 import { transaction } from '../db.js';
 import { deletePhotoFile, parseMultipart, photoPath, storePhoto } from '../photos.js';
 import { VisionError } from '../vision.js';
-import { calorieStatus, dayTotals, ledgerChange, mealView, snapshot, targetFor } from '../ledger.js';
+import { calorieStatus, carbsConsumed, carbsRemaining, dayTotals, ledgerChange, mealView, snapshot, targetFor } from '../ledger.js';
 import { addDays, isValidClock, isValidLocalDate, localDateOf, zonedTimeToUtc } from '../time.js';
 import { targetView } from './account.js';
-import { bad, idParam, limit, num, text } from '../validate.js';
+import { bad, idParam, limit, num, optNum, text } from '../validate.js';
 import { toKg } from '../nutrition.js';
 
 const BACKDATE_DAYS = 60;
@@ -65,6 +65,12 @@ function readMealFields(b, partial) {
   if (!partial || b.serving !== undefined) out.serving = text(b.serving, 160, 'serving', 'Serving');
   if (!partial || b.kcal !== undefined) out.kcal = Math.round(num(b.kcal, 0, 5000, 'kcal', 'Calories'));
   if (!partial || b.proteinG !== undefined) out.proteinG = Math.round(num(b.proteinG, 0, 400, 'proteinG', 'Protein') * 10) / 10;
+  // Carbohydrate is optional: absent (older clients) leaves it undecided here,
+  // null or '' means unknown, and 0 is a real, known zero.
+  if (b.carbsG !== undefined) {
+    const c = optNum(b.carbsG, 0, 1000, 'carbsG', 'Carbohydrate');
+    out.carbsG = c === null ? null : Math.round(c * 10) / 10;
+  }
   return out;
 }
 
@@ -80,6 +86,8 @@ export function register(router, ctx) {
     if (!isValidLocalDate(date)) throw bad('date', 'Invalid date.');
     const target = targetFor(db, user, date);
     const totals = dayTotals(db, user, date);
+    const tView = targetView(target, p.weight_kg);
+    const consumed = carbsConsumed(totals);
     const meals = db
       .prepare('SELECT * FROM meals WHERE user_id = ? AND local_date = ? AND deleted_at IS NULL ORDER BY consumed_at, id')
       .all(user, date)
@@ -89,8 +97,11 @@ export function register(router, ctx) {
       localDate: date,
       today,
       timezone: p.timezone,
-      target: targetView(target),
+      target: tView,
       totals: { count: totals.count, kcal: totals.kcal, proteinG: totals.protein },
+      // Additive: known carbohydrate subtotal, coverage, and remaining (exact
+      // only when every meal has a carb value; otherwise "at most").
+      carbs: { ...consumed, remaining: carbsRemaining(tView?.carbs, consumed) },
       status: calorieStatus(totals, target),
       goalsReached: goals,
       meals,
@@ -247,21 +258,27 @@ export function register(router, ctx) {
       let photoId = null;
       let estimateJson = null;
       let source = reuse ? 'reuse' : 'manual';
+      let carbsG = fields.carbsG ?? null;
       if (draftId) {
         const d = ownDraft(user, draftId);
         photoId = d.photo_id;
         if (d.estimate_status === 'ok') {
           estimateJson = d.estimate_json;
           source = 'photo_estimate';
+          // An older client that cannot show carbs confirms the estimate as
+          // is: keep its reference-based carbs only if the calories were not
+          // changed (no scaling or guessing from other numbers).
+          const est = JSON.parse(d.estimate_json);
+          if (fields.carbsG === undefined && Number.isFinite(est.carbsG) && est.kcal === fields.kcal) carbsG = est.carbsG;
         }
         db.prepare('DELETE FROM drafts WHERE id = ?').run(d.id);
       }
       const before = snapshot(db, user, [when.date]);
       const id = Number(
         db.prepare(
-          `INSERT INTO meals (user_id, request_id, name, serving, kcal, protein_g, source, photo_id, estimate_json, consumed_at, timezone, local_date, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(user, requestId, fields.name, fields.serving, fields.kcal, fields.proteinG, source, photoId, estimateJson, when.at, p.timezone, when.date, now, now).lastInsertRowid,
+          `INSERT INTO meals (user_id, request_id, name, serving, kcal, protein_g, carbs_g, source, photo_id, estimate_json, consumed_at, timezone, local_date, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(user, requestId, fields.name, fields.serving, fields.kcal, fields.proteinG, carbsG, source, photoId, estimateJson, when.at, p.timezone, when.date, now, now).lastInsertRowid,
       );
       return { value: { meal: mealView(db.prepare('SELECT * FROM meals WHERE id = ?').get(id)), created: true }, dates: [when.date], before };
     });
@@ -296,9 +313,10 @@ export function register(router, ctx) {
       }
       const before = snapshot(db, user, [m.local_date, date]);
       db.prepare(
-        `UPDATE meals SET name = ?, serving = ?, kcal = ?, protein_g = ?, local_date = ?, consumed_at = ?,
+        `UPDATE meals SET name = ?, serving = ?, kcal = ?, protein_g = ?, carbs_g = ?, local_date = ?, consumed_at = ?,
            timezone = CASE WHEN ? THEN ? ELSE timezone END, updated_at = ? WHERE id = ?`,
-      ).run(fields.name ?? m.name, fields.serving ?? m.serving, fields.kcal ?? m.kcal, fields.proteinG ?? m.protein_g, date, at,
+      ).run(fields.name ?? m.name, fields.serving ?? m.serving, fields.kcal ?? m.kcal, fields.proteinG ?? m.protein_g,
+        fields.carbsG !== undefined ? fields.carbsG : m.carbs_g, date, at,
         date !== m.local_date || at !== m.consumed_at ? 1 : 0, p.timezone, now, m.id);
       return { value: { meal: mealView(db.prepare('SELECT * FROM meals WHERE id = ?').get(m.id)) }, dates: [m.local_date, date], before };
     });
@@ -328,12 +346,12 @@ export function register(router, ctx) {
   router.add('GET', '/api/recent-meals', ({ user }) => {
     const rows = db
       .prepare(
-        `SELECT name, serving, kcal, protein_g, MAX(consumed_at) AS last FROM meals
+        `SELECT name, serving, kcal, protein_g, carbs_g, MAX(consumed_at) AS last FROM meals
          WHERE user_id = ? AND deleted_at IS NULL AND consumed_at >= ?
-         GROUP BY name, serving, kcal, protein_g ORDER BY last DESC LIMIT 12`,
+         GROUP BY name, serving, kcal, protein_g, carbs_g ORDER BY last DESC LIMIT 12`,
       )
       .all(user, clock() - 60 * 86400_000);
-    return { recent: rows.map((r) => ({ name: r.name, serving: r.serving, kcal: r.kcal, proteinG: r.protein_g })) };
+    return { recent: rows.map((r) => ({ name: r.name, serving: r.serving, kcal: r.kcal, proteinG: r.protein_g, carbsG: r.carbs_g ?? null })) };
   });
 
   // ----- Photos: owner, or a linked buddy the owner currently shares meal details with -----

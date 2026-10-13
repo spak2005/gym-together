@@ -122,6 +122,66 @@ function assumptionsFor(objective, pal) {
   return list;
 }
 
+// ----- Daily carbohydrate goal (docs/CARBOHYDRATE-GOAL.md) -----
+// App heuristic, not a source formula and not a medical minimum: reserve 30%
+// of the calorie-range midpoint for fat (an app-selected point inside the
+// 20–35% of energy that the 2016 ACSM/AND/DC joint position statement gives
+// as a general range), take the person's own protein target, and give the
+// rest to carbohydrate at 4 kcal/g. Training workload is not asked, so the
+// workload-based g/kg bands in that statement are shown only as context.
+export const CARB_METHOD = 'carb-remainder-v1';
+export const FAT_SHARE = 0.3;
+export const KCAL_PER_G_CARB = 4;
+export const KCAL_PER_G_PROTEIN = 4;
+export const CARB_LIMITS = [0, 1000];
+
+/**
+ * Automatic carbohydrate grams for one target version. Returns
+ * { ok: true, carbsG, exact } or { ok: false, reason } — never 0, NaN or a
+ * negative number standing in for "no sensible target".
+ */
+export function autoCarbs({ kcalLow, kcalHigh, proteinG }) {
+  const vals = [kcalLow, kcalHigh, proteinG];
+  if (!vals.every((v) => typeof v === 'number' && Number.isFinite(v)) || kcalLow <= 0 || kcalHigh < kcalLow || proteinG < 0) {
+    return { ok: false, reason: 'invalid_budget' };
+  }
+  const center = (kcalLow + kcalHigh) / 2;
+  const exact = ((1 - FAT_SHARE) * center - KCAL_PER_G_PROTEIN * proteinG) / KCAL_PER_G_CARB;
+  // Rounded only at the end; a result under 1 g is not a meaningful target.
+  if (!(exact >= 0.5)) return { ok: false, reason: 'protein_exceeds_budget' };
+  return { ok: true, carbsG: Math.round(exact), exact };
+}
+
+/**
+ * How a carbohydrate target fits the calorie/protein budget. Energy left for
+ * fat = midpoint − 4·protein − 4·carbs. Returns null when it fits the
+ * 20–35% fat context, otherwise a flag the UI shows (never silently "fixed").
+ */
+export function carbBudgetFlag({ kcalLow, kcalHigh, proteinG }, carbsG) {
+  const center = (kcalLow + kcalHigh) / 2;
+  const used = KCAL_PER_G_PROTEIN * proteinG + KCAL_PER_G_CARB * carbsG;
+  if (used > kcalHigh) return 'exceeds_calories';
+  const fatShare = (center - used) / center;
+  if (fatShare < 0.2) return 'little_room_for_fat';
+  if (fatShare > 0.35) return 'much_room_for_fat';
+  return null;
+}
+
+// Validates an explicit carbohydrate override against the target it joins.
+// Impossible budgets (protein + carbs above the top of the calorie range even
+// with no fat at all) are refused; tight or loose ones are kept and flagged.
+export function validateCarbOverride(value, target) {
+  // Blank is not zero: an empty or missing value is refused, never coerced.
+  if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
+    throw new InputError('carbsG', 'Enter a carbohydrate target in grams.');
+  }
+  const carbsG = Math.round(finiteIn(typeof value === 'string' ? Number(value.trim()) : value, CARB_LIMITS, 'carbsG', 'Carbohydrate target'));
+  if (carbBudgetFlag(target, carbsG) === 'exceeds_calories') {
+    throw new InputError('carbsG', `With ${target.proteinG} g protein, ${carbsG} g carbohydrate would exceed your upper calorie target of ${target.kcalHigh} kcal on its own. Lower it, or change your calorie or protein targets first.`);
+  }
+  return carbsG;
+}
+
 // Validates targets the user confirms (edited or fully manual).
 export function validateTargets(t) {
   const kcalLow = Math.round(finiteIn(Number(t.kcalLow), LIMITS.kcal, 'kcalLow', 'Lower calorie target'));

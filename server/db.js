@@ -1,7 +1,7 @@
 // SQLite storage via Node's built-in node:sqlite (WAL, foreign keys on).
 import { DatabaseSync } from 'node:sqlite';
 
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `
   CREATE TABLE users (
     id INTEGER PRIMARY KEY,
@@ -214,6 +214,16 @@ const MIGRATIONS = [
     updated_at INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX vision_spend_day ON vision_spend(day, user_id);
+  `,
+  // 3: carbohydrates. Additive and nullable, so existing rows are untouched:
+  // a meal's carbs_g NULL means unknown (0 is a known zero); a target
+  // version's carbs_mode NULL (all versions before this) or 'auto' means
+  // "derived from that version's own calories and protein", 'manual' means
+  // the person's explicit grams in carbs_g.
+  `
+  ALTER TABLE meals ADD COLUMN carbs_g REAL CHECK (carbs_g IS NULL OR carbs_g >= 0);
+  ALTER TABLE target_versions ADD COLUMN carbs_mode TEXT CHECK (carbs_mode IS NULL OR carbs_mode IN ('auto','manual'));
+  ALTER TABLE target_versions ADD COLUMN carbs_g INTEGER CHECK (carbs_g IS NULL OR carbs_g >= 0);
   `,
 ];
 

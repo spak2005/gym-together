@@ -201,6 +201,7 @@ try {
     await p.getByLabel('Amount you ate (optional)').fill('1 bowl');
     await p.getByLabel('Calories').fill('650');
     await p.getByLabel('Protein').fill('30');
+    await p.getByLabel('Carbs (optional)').fill('80');
     await shot(p, '390-log-manual');
     const a11y = await axe(p, 'log manual');
     await p.getByRole('button', { name: 'Log meal' }).click();
@@ -237,6 +238,21 @@ try {
     assert.match(dims.cc, /no-store/);
     await shot(p, '390-today-logged');
     return `celebration toast: "${toast}"; stored photo ${dims.w}×${dims.h} (portrait after EXIF rotate), ${dims.cc}`;
+  });
+
+  await check('Carbs on Today: known subtotal, the meal without carbs is unknown, remaining is only an upper bound', async () => {
+    const p = A.page;
+    // Goal from A's own targets: (0.7 × 2640 − 4 × 112) / 4 = 350 g. Oats 80 g known; the photo meal has none.
+    const block = p.locator('.totals').getByText('Carbs', { exact: true }).locator('xpath=../..');
+    await block.getByText('At most 270 g left — 1 meal has no carb value').waitFor();
+    const text = await block.innerText();
+    assert.match(text, /80\s*\/ 350 g/);
+    assert.match(text, /1 without carbs/);
+    assert.ok(!/NaN|undefined/.test(text));
+    await p.getByText('Synthetic oats').locator('xpath=..').getByText(/80 g carbs/).waitFor();
+    await block.scrollIntoViewIfNeeded();
+    await shot(p, '390-today-carbs');
+    return `"${text.replace(/\s+/g, ' ').slice(0, 120)}"; ${await axe(p, 'today carbs')}`;
   });
 
   if (LIVE) {
@@ -306,6 +322,30 @@ try {
     await noOverflow(p);
     await shot(p, '390-settings');
     return axe(p, 'settings');
+  });
+
+  await check('Settings: automatic carb goal with basis; own number saved as manual, blank refused, reset to automatic', async () => {
+    const p = A.page;
+    await p.goto(base + '/#/settings/targets');
+    await p.getByText('350 g/day').waitFor();
+    await p.getByText(/^Automatic:/).waitFor();
+    const goal = p.getByLabel('Your own carb goal (g/day)');
+    await goal.fill('');
+    await p.getByRole('button', { name: 'Save', exact: true }).click();
+    await p.getByRole('alert').filter({ hasText: 'Enter a carbohydrate target in grams.' }).waitFor();
+    await goal.fill('300');
+    await p.getByRole('button', { name: 'Save', exact: true }).click();
+    await p.getByText('300 g/day').waitFor();
+    await p.getByText(/^Set by you\./).waitFor();
+    await noOverflow(p);
+    await shot(p, '390-settings-carbs');
+    const a11y = await axe(p, 'settings carbs');
+    await p.goto(base + '/#/today');
+    await p.locator('.totals').getByText(/\/ 300 g/).waitFor();
+    await p.goto(base + '/#/settings/targets');
+    await p.getByRole('button', { name: 'Use the automatic goal' }).click();
+    await p.getByText('350 g/day').waitFor();
+    return a11y;
   });
 
   // ---------- Account B: manual-targets path, invite & live sharing ----------

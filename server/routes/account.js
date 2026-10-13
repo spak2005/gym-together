@@ -4,9 +4,9 @@ import { transaction } from '../db.js';
 import {
   clearCookie, createSession, dummyVerify, hashPassword, sessionCookie, validateHandle, validatePassword, verifyPassword,
 } from '../auth.js';
-import { InputError, LIMITS, suggestTargets, toCm, toKg, validateTargets, FORMULA_VERSION } from '../nutrition.js';
+import { InputError, LIMITS, autoCarbs, suggestTargets, toCm, toKg, validateCarbOverride, validateTargets, FORMULA_VERSION } from '../nutrition.js';
 import { isValidTimeZone, localDateOf } from '../time.js';
-import { targetFor } from '../ledger.js';
+import { carbTarget, targetFor } from '../ledger.js';
 import { bad, limit, optNum, text } from '../validate.js';
 
 export function profileView(row) {
@@ -25,7 +25,7 @@ export function profileView(row) {
   };
 }
 
-export function targetView(t) {
+export function targetView(t, weightKg = null) {
   if (!t) return null;
   return {
     id: t.id,
@@ -35,7 +35,16 @@ export function targetView(t) {
     method: t.method,
     effectiveDate: t.effective_date,
     assumptions: JSON.parse(t.assumptions_json),
+    carbs: carbTarget(t, weightKg), // additive; older clients ignore it
   };
+}
+
+// Inserts a new target version effective `today`. Earlier days keep theirs.
+function insertTargetVersion(db, user, today, v, now) {
+  db.prepare(
+    `INSERT INTO target_versions (user_id, effective_date, kcal_low, kcal_high, protein_g, method, formula_version, inputs_json, assumptions_json, carbs_mode, carbs_g, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(user, today, v.kcalLow, v.kcalHigh, v.proteinG, v.method, v.formulaVersion, v.inputsJson, v.assumptionsJson, v.carbsMode, v.carbsG, now);
 }
 
 function wrapInput(fn) {
@@ -115,7 +124,7 @@ export function register(router, ctx) {
       user: { id: user, handle: session.handle },
       profile: profileView(profile),
       today,
-      target: profile ? targetView(targetFor(db, user, today)) : null,
+      target: profile ? targetView(targetFor(db, user, today), profile.weight_kg) : null,
       vision: ctx.vision.budget
         ? { ...ctx.vision.status(), estimatesLeftToday: ctx.vision.budget.leftFor(user) }
         : ctx.vision.status(),
@@ -133,6 +142,8 @@ export function register(router, ctx) {
       reeKcal: s.exact ? Math.round(s.exact.ree) : null,
       maintenanceKcal: s.exact ? Math.round(s.exact.maintenance) : null,
       assumptions: s.assumptions ?? [],
+      // The automatic carbohydrate goal these suggested numbers would give.
+      carbsG: s.display ? (autoCarbs(s.display).carbsG ?? null) : null,
     };
   });
 
@@ -186,15 +197,46 @@ export function register(router, ctx) {
         current.protein_g !== targets.proteinG || current.method !== method;
       // A new version applies from today onward; earlier days keep their targets.
       // Changing targets never creates goal events or notifications by itself.
+      // An explicit carbohydrate override stays in force (visibly manual,
+      // re-checked against the new budget) until the person resets it; an
+      // automatic one simply follows the new calories and protein.
       if (changed) {
-        db.prepare(
-          `INSERT INTO target_versions (user_id, effective_date, kcal_low, kcal_high, protein_g, method, formula_version, inputs_json, assumptions_json, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).run(user, today, targets.kcalLow, targets.kcalHigh, targets.proteinG, method, method === 'manual' ? null : FORMULA_VERSION, JSON.stringify(inputs), JSON.stringify(assumptions), now);
+        const keepManual = current?.carbs_mode === 'manual' && current.carbs_g != null;
+        insertTargetVersion(db, user, today, {
+          kcalLow: targets.kcalLow, kcalHigh: targets.kcalHigh, proteinG: targets.proteinG, method,
+          formulaVersion: method === 'manual' ? null : FORMULA_VERSION, inputsJson: JSON.stringify(inputs), assumptionsJson: JSON.stringify(assumptions),
+          carbsMode: keepManual ? 'manual' : 'auto', carbsG: keepManual ? current.carbs_g : null,
+        }, now);
       }
     });
     const profile = db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(user);
-    return { profile: profileView(profile), target: targetView(targetFor(db, user, today)), today };
+    return { profile: profileView(profile), target: targetView(targetFor(db, user, today), profile.weight_kg), today };
+  });
+
+  // Carbohydrate goal: set explicit grams, or go back to automatic. Either
+  // way a new target version from today carries the unchanged calorie and
+  // protein targets; nothing earlier is rewritten and no goal event results.
+  router.add('PUT', '/api/targets/carbs', async ({ json, user }) => {
+    const b = await json();
+    const profile = db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(user);
+    if (!profile) throw new HttpError(409, 'onboarding_required', 'Finish setting up your profile first.');
+    if (b.mode !== 'auto' && b.mode !== 'manual') throw bad('mode', 'Choose automatic or your own number.');
+    const now = clock();
+    const today = localDateOf(now, profile.timezone);
+    transaction(db, () => {
+      const current = targetFor(db, user, today);
+      if (!current) throw new HttpError(409, 'no_targets', 'Set your calorie and protein targets first.');
+      const budget = { kcalLow: current.kcal_low, kcalHigh: current.kcal_high, proteinG: current.protein_g };
+      const carbsG = b.mode === 'manual' ? wrapInput(() => validateCarbOverride(b.carbsG, budget)) : null;
+      const sameMode = (current.carbs_mode === 'manual' ? 'manual' : 'auto') === b.mode;
+      if (sameMode && (b.mode === 'auto' || current.carbs_g === carbsG)) return;
+      insertTargetVersion(db, user, today, {
+        kcalLow: current.kcal_low, kcalHigh: current.kcal_high, proteinG: current.protein_g, method: current.method,
+        formulaVersion: current.formula_version, inputsJson: current.inputs_json, assumptionsJson: current.assumptions_json,
+        carbsMode: b.mode, carbsG,
+      }, now);
+    });
+    return { target: targetView(targetFor(db, user, today), profile.weight_kg), today };
   });
 
   // Explicit, user-confirmed timezone change. Past meals keep their stored day.

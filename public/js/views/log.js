@@ -59,6 +59,8 @@ export async function render({ root, params, app, isCurrent }) {
   const serving = input({ name: 'serving', maxlength: 160, autocomplete: 'off', value: editing?.serving ?? '', placeholder: 'e.g. 1 bowl, about half the plate' });
   const kcalIn = unitInput({ name: 'kcal', inputmode: 'numeric', value: editing ? String(editing.kcal) : '', required: true }, 'kcal');
   const proteinIn = unitInput({ name: 'proteinG', inputmode: 'decimal', value: editing ? String(editing.proteinG) : '', required: true }, 'g');
+  // Optional: blank means unknown (not zero); 0 is a real zero.
+  const carbsIn = unitInput({ name: 'carbsG', inputmode: 'decimal', value: editing?.carbsG != null ? String(editing.carbsG) : '' }, 'g');
   const dateIn = input({ name: 'localDate', type: 'date', max: today, min: addDays(today, -60), value: presetDate ?? today });
   const timeIn = input({ name: 'time', type: 'time', value: '' });
   const formErr = h('div', { class: 'form-error', role: 'alert', hidden: true });
@@ -81,7 +83,7 @@ export async function render({ root, params, app, isCurrent }) {
   // Fields the person has typed in. A late estimate never overwrites them;
   // it offers "Use these numbers" instead.
   const touched = new Set();
-  for (const [key, el] of [['name', name], ['serving', serving], ['kcal', kcalIn.input], ['proteinG', proteinIn.input]]) {
+  for (const [key, el] of [['name', name], ['serving', serving], ['kcal', kcalIn.input], ['proteinG', proteinIn.input], ['carbsG', carbsIn.input]]) {
     el.addEventListener('input', () => touched.add(key));
   }
   function fill(values, { force = false } = {}) {
@@ -98,6 +100,12 @@ export async function render({ root, params, app, isCurrent }) {
     set('serving', serving, values.serving);
     set('kcal', kcalIn.input, values.kcal);
     set('proteinG', proteinIn.input, values.proteinG);
+    // A known carb value fills in; a known "unknown" (null) clears an
+    // untouched field. Older estimates without the field leave it alone.
+    if ('carbsG' in values) {
+      if (!force && touched.has('carbsG')) skipped = skipped || values.carbsG != null;
+      else carbsIn.input.value = values.carbsG == null ? '' : String(values.carbsG);
+    }
     return skipped;
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -205,7 +213,7 @@ export async function render({ root, params, app, isCurrent }) {
         ? h('div', { class: 'estimate stack-sm', role: 'status' },
           h('p', { class: 'eyebrow' }, `Rough estimate — check before logging`),
           h('p', null, h('strong', null, est.name), est.serving ? ` · ${est.serving}` : ''),
-          h('p', { class: 'num' }, `About ${kcal(est.kcal)} kcal (could be ${kcal(est.kcalLow)}–${kcal(est.kcalHigh)}) · ${grams(est.proteinG)} g protein`),
+          h('p', { class: 'num' }, `About ${kcal(est.kcal)} kcal (could be ${kcal(est.kcalLow)}–${kcal(est.kcalHigh)}) · ${grams(est.proteinG)} g protein${est.carbsG != null ? ` · ${grams(est.carbsG)} g carbs` : ''}`),
           est.seen ? h('p', { class: 'small ink2' }, `It saw: ${est.seen}`) : null,
           est.items?.length
             ? h('ul', { class: 'est-items' }, est.items.map((i) => h('li', null,
@@ -289,7 +297,7 @@ export async function render({ root, params, app, isCurrent }) {
             kcalIn.input.focus();
             toast('Filled in from a recent meal. Check the amount, then log it.');
           },
-        }, h('strong', null, r.name), h('span', null, `${kcal(r.kcal)} kcal · ${grams(r.proteinG)} g`)))),
+        }, h('strong', null, r.name), h('span', null, `${kcal(r.kcal)} kcal · ${grams(r.proteinG)} g${r.carbsG != null ? ` · ${grams(r.carbsG)} g carbs` : ''}`)))),
       );
     }).catch(() => {});
   }
@@ -301,6 +309,7 @@ export async function render({ root, params, app, isCurrent }) {
     recentBox,
     field('What did you eat?', name),
     h('div', { class: 'grid-2' }, field('Calories', kcalIn), field('Protein', proteinIn)),
+    field('Carbs (optional)', carbsIn, { hint: 'Leave blank if you don’t know — it then counts as unknown, not 0.' }),
     when,
     formErr,
     h('div', { class: 'sticky-actions stack-sm' },
@@ -334,6 +343,7 @@ export async function render({ root, params, app, isCurrent }) {
       serving: serving.value,
       kcal: kcalIn.input.value.trim(),
       proteinG: proteinIn.input.value.trim(),
+      carbsG: carbsIn.input.value.trim() === '' ? null : carbsIn.input.value.trim(),
     };
     if (dateChanged || presetDate) body.localDate = dateIn.value;
     if (timeIn.value) body.time = timeIn.value;

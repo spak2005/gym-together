@@ -34,6 +34,51 @@ export function photoPickers(app, date, { onPick, onManual } = {}) {
   );
 }
 
+const NO_CARB_GOAL = {
+  protein_exceeds_budget: 'No automatic carb goal: your protein target already uses most of your calorie range.',
+  invalid_budget: 'No automatic carb goal: your calorie and protein targets don’t form a usable budget.',
+};
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// Carbohydrate: known subtotal, how many meals lack a carb value, and a
+// remaining figure that is exact only when every meal has one.
+export function carbsBlock(day) {
+  const c = day.carbs;
+  if (!c) return null; // an older server
+  const goal = day.target?.carbs;
+  const logged = day.totals.count > 0;
+  const missing = c.mealsWithoutCarbs;
+  const r = c.remaining;
+  let line = null;
+  if (goal?.g != null && r) {
+    if (r.nothingLogged) line = `Goal ${grams(goal.g)} g · nothing logged yet`;
+    else if (r.exact) line = r.g >= 0 ? `${grams(r.g)} g left` : `${grams(-r.g)} g over the goal`;
+    else line = r.g >= 0
+      ? `At most ${grams(r.g)} g left — ${plural(missing, 'meal has', 'meals have')} no carb value`
+      : `At least ${grams(-r.g)} g over the goal, even without ${plural(missing, 'meal', 'meals')} lacking a carb value`;
+  } else if (goal && goal.g == null) line = NO_CARB_GOAL[goal.reason] || 'No carb goal for this day.';
+  const pct = goal?.g ? Math.min(100, (c.knownG / goal.g) * 100) : 0;
+  return h('div', null,
+    h('div', { class: 'row between' },
+      h('p', { class: 'metric-label' }, 'Carbs'),
+      logged && missing ? h('span', { class: 'chip' }, `${missing} without carbs`) : null),
+    h('p', { class: 'medium num' },
+      logged && c.mealsWithCarbs ? grams(c.knownG) : h('span', { class: 'none' }, '—'),
+      h('span', { class: 'u' }, goal?.g != null ? `/ ${grams(goal.g)} g` : 'g')),
+    goal?.g ? h('div', { class: 'bar-track', role: 'img', 'aria-label': `Carbs ${logged ? `${grams(c.knownG)} grams known` : 'not logged'} of a ${grams(goal.g)} gram goal${missing ? `, ${plural(missing, 'meal', 'meals')} without a carb value` : ''}` },
+      h('div', { class: 'bar-fill', style: { width: `${logged ? pct.toFixed(1) : 0}%` } })) : null,
+    line ? h('p', { class: 'small muted' }, line) : null,
+    goal?.flag === 'exceeds_calories'
+      ? h('p', { class: 'small' }, 'Your carb goal plus protein now exceed your calorie range. ', h('a', { href: '#/settings/targets' }, 'Review it'))
+      : null,
+    h('details', { class: 'disclosure tiny' }, h('summary', null, 'How the carb goal works'),
+      h('p', { class: 'small muted' }, goal?.mode === 'manual'
+        ? 'You set this number yourself. You can change it, or go back to the automatic goal, in Settings.'
+        : 'Worked out from your own targets: about 30% of the middle of your calorie range is left for fat, your protein target is taken out, and the rest is carbs (4 kcal per gram). It doesn’t know your training load. Change it in Settings.'),
+      h('a', { class: 'small', href: '#/settings/targets' }, 'Carb goal settings')),
+  );
+}
+
 function totalsCard(day) {
   const t = day.target;
   const logged = day.totals.count > 0;
@@ -42,6 +87,7 @@ function totalsCard(day) {
       h('p', { class: 'metric-label' }, 'Calories'),
       h('p', { class: 'big num' }, logged ? kcal(day.totals.kcal) : h('span', { class: 'none' }, '—'), h('span', { class: 'u' }, 'kcal')),
       h('p', { class: 'muted small' }, 'No targets set for this day. ', h('a', { href: '#/onboarding' }, 'Set targets')),
+      day.carbs && logged ? h('p', { class: 'small muted' }, `Carbs: ${day.carbs.mealsWithCarbs ? `${grams(day.carbs.knownG)} g known` : 'unknown'}${day.carbs.mealsWithoutCarbs ? ` · ${plural(day.carbs.mealsWithoutCarbs, 'meal', 'meals')} without a value` : ''}`) : null,
     );
   }
   const max = Math.max(t.kcalHigh * 1.25, day.totals.kcal || 0);
@@ -72,6 +118,7 @@ function totalsCard(day) {
       h('div', { class: 'bar-track', role: 'img', 'aria-label': `Protein ${grams(day.totals.proteinG)} of ${grams(t.proteinG)} grams` },
         h('div', { class: 'bar-fill', style: { width: `${logged ? proteinPct.toFixed(1) : 0}%` } })),
     ),
+    carbsBlock(day),
     t.method !== 'manual' ? h('p', { class: 'tiny muted' }, 'Targets are estimates. ', h('a', { href: '#/settings/targets' }, 'How they were set')) : null,
   );
 }
@@ -116,7 +163,7 @@ export function mealList(meals, tz, { editable = true } = {}) {
       m.photoUrl ? h('img', { class: 'thumb', src: m.photoUrl, alt: '', loading: 'lazy' }) : h('span', { class: 'thumb' }, icon('plate')),
       h('span', { class: 'grow' },
         h('span', { class: 'name', style: { display: 'block' } }, m.name),
-        h('span', { class: 'meta', style: { display: 'block' } }, [timeIn(m.consumedAt, tz), m.serving].filter(Boolean).join(' · '))),
+        h('span', { class: 'meta', style: { display: 'block' } }, [timeIn(m.consumedAt, tz), m.serving, m.carbsG != null ? `${grams(m.carbsG)} g carbs` : null].filter(Boolean).join(' · '))),
       h('span', { class: 'kcal num' }, h('strong', null, `${kcal(m.kcal)} kcal`), h('span', null, `${grams(m.proteinG)} g protein`)),
     ];
     return h('li', null, editable

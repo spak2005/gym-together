@@ -122,7 +122,8 @@ test('a new link shares nothing; each switch is enforced server-side and indepen
     // Progress only: totals and milestones, never targets, status or ratios.
     await a.put(`/api/buddies/${linkId}/sharing`, { progress: true, targets: false, meals: false });
     d = await view();
-    assert.deepEqual(d.progress, { mealCount: 1, kcal: 600, proteinG: 30 });
+    // The photo meal was logged without a carb value: known subtotal 0, one meal unknown.
+    assert.deepEqual(d.progress, { mealCount: 1, kcal: 600, proteinG: 30, carbsKnownG: 0, mealsWithoutCarbs: 1 });
     assert.equal(d.target, undefined);
     assert.equal(d.status, undefined);
     assert.equal(d.meals, undefined);
@@ -136,20 +137,24 @@ test('a new link shares nothing; each switch is enforced server-side and indepen
       else values.push(v);
     };
     walk([(await b.get('/api/buddies')).body, await view()]);
-    for (const k of ['kcalLow', 'kcalHigh', 'status', 'target', 'weight', 'weightKg']) assert.ok(!keys.includes(k), `leaked key ${k}`);
-    for (const n of [1870, 2070, 133, 77.7]) assert.ok(!values.includes(n), `leaked value ${n}`);
+    for (const k of ['kcalLow', 'kcalHigh', 'status', 'target', 'weight', 'weightKg', 'carbsG', 'carbsRemaining', 'gPerKg']) assert.ok(!keys.includes(k), `leaked key ${k}`);
+    // 212 g = the automatic carb goal for 1870–2070 kcal and 133 g protein.
+    for (const n of [1870, 2070, 133, 77.7, 212]) assert.ok(!values.includes(n), `leaked value ${n}`);
     assert.ok(!values.some((x) => typeof x === 'string' && /Synthetic lentils/.test(x)), 'leaked meal name');
 
     // Targets only.
     await a.put(`/api/buddies/${linkId}/sharing`, { progress: false, targets: true, meals: false });
     d = await view();
-    assert.deepEqual(d.target, { kcalLow: 1870, kcalHigh: 2070, proteinG: 133 });
+    assert.deepEqual(d.target, { kcalLow: 1870, kcalHigh: 2070, proteinG: 133, carbsG: 212 });
     assert.equal(d.progress, undefined);
     assert.equal(d.status, undefined);
+    assert.equal(d.carbsRemaining, undefined, 'no remaining without progress sharing');
 
     // Both: status appears.
     await a.put(`/api/buddies/${linkId}/sharing`, { progress: true, targets: true, meals: false });
-    assert.equal((await view()).status, 'below');
+    d = await view();
+    assert.equal(d.status, 'below');
+    assert.deepEqual(d.carbsRemaining, { g: 212, exact: false, atMost: true, nothingLogged: false }, 'with unknown meals: an upper bound only');
 
     // Meals: names and photos become visible, and the photo route allows it.
     await a.put(`/api/buddies/${linkId}/sharing`, { progress: false, targets: false, meals: true });

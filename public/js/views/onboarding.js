@@ -237,6 +237,9 @@ export function render({ root, app }) {
       ...intro,
       h('div', { class: 'grid-2' }, field('Calories from', low), field('to', high)),
       field('Protein each day', protein),
+      h('p', { class: 'small muted' }, preview?.ok && preview.carbsG != null
+        ? `Carbs: a daily goal is worked out from these numbers — about ${preview.carbsG} g with the suggested ones (30% of calories left for fat). You can set your own in Settings.`
+        : 'Carbs: a daily goal is worked out from these numbers (30% of calories left for fat, the rest after protein). You can set your own in Settings.'),
       err,
       save,
     );
