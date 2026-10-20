@@ -341,3 +341,17 @@ test('regression: a known cooking-oil quantity for a fried food is used once; th
     assert.ok(u.notes.some((n) => /isn’t clear which food it was for\. If it was the frying fat of fried egg, a typical amount of that is already in its value/.test(n)));
   }
 });
+
+// Round 19 (coordinator finding 11): weight provenance follows the model's own flag.
+test('regression: a photo-sized 150 g chicken is not "your amount" just because the person typed 150 g for the rice', () => {
+  const chicken = r17item({ name: 'chicken breast', match: 'chicken_breast', grams: 150, grams_from_person: false, kcal_per_100g: 165, protein_per_100g: 31, carbs_per_100g: 0 });
+  const rice = r17item({ name: 'cooked rice', match: 'white_rice', grams: 150, grams_from_person: true, kcal_per_100g: 130, protein_per_100g: 3, carbs_per_100g: 28 });
+  const e = r17([chicken, rice], { description: '150 g cooked rice' });
+  assert.equal(e.status, 'ok');
+  assert.deepEqual(e.items.map((i) => [i.name, i.grams, i.gramsFrom]), [['chicken breast', 150, 'photo'], ['cooked rice', 150, 'you']]);
+  assert.deepEqual(e.items.map((i) => i.kcal), [248, 195], 'amounts and nutrition unchanged; only the provenance label differs');
+  assert.match(e.assumptions[0], /chicken breast: about 150 g, guessed from the photo/);
+  // A single sizeless item still takes the one stated weight as the person's (existing fallback).
+  const one = r17([r17item({ name: 'cooked rice', match: 'white_rice', grams: 0, grams_from_person: false, kcal_per_100g: 130 })], { portion: '150 g' });
+  assert.deepEqual([one.items[0].grams, one.items[0].gramsFrom], [150, 'you']);
+});

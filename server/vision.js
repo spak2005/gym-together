@@ -314,7 +314,11 @@ export function validateEstimate(raw, context = {}) {
 
   for (const i of items) {
     ({ food: i.ref, rejected: i.rejected } = matchFood(i.match, i.name));
-    const typed = weights.some((w) => Math.abs(w - i.grams) <= Math.max(2, w * 0.02));
+    // A typed weight is this item's own only if the model also says the
+    // person stated this item's amount; a number that merely coincides with
+    // another item's stated weight never turns a photo estimate into
+    // "your amount" (with its narrower allowance).
+    const typed = i.fromPerson && weights.some((w) => Math.abs(w - i.grams) <= Math.max(2, w * 0.02));
     if (i.grams > 0 && typed) i.source = 'weight';
     else if (i.count > 0 && i.ref?.piece && statedCountFor(i, said) === i.count) {
       i.grams = i.count * i.ref.piece.g;

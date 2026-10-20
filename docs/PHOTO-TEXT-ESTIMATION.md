@@ -115,6 +115,10 @@ round 18). Each item carries a `fat_role`, and a stated fat also carries
   name** ("2 eggs", "a fried egg", "one slice of pizza") and it equals the
   model's count. A number belonging to something else ("1 tbsp oil", "200 g
   rice") never turns a photo-sized egg into a person-stated count.
+- **Weights likewise** (round 19). A typed weight makes an item "your amount"
+  only if the model also marked that item's amount as stated by the person.
+  A photo-sized 150 g chicken next to "150 g cooked rice" stays "guessed from
+  the photo", with its wider allowance.
 
 - **Gaps are said, not hidden.**
   - An energy-dense item without an amount gets a question.
