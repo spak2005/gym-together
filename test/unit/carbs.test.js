@@ -92,7 +92,7 @@ test('coverage and remaining: exact only when every meal has carbs; "at most" ot
 });
 
 test('USDA reference rows carry carbohydrate from the same cited records', () => {
-  assert.equal(FOODS.length, 34);
+  assert.equal(FOODS.length, 40, '34 foods + 6 stated fats/sweeteners (round 16)');
   for (const f of FOODS) {
     assert.ok(Number.isFinite(f.carbs) && f.carbs >= 0 && f.carbs + f.protein <= 100, f.key);
   }
@@ -105,25 +105,34 @@ test('USDA reference rows carry carbohydrate from the same cited records', () =>
 const raw = (items, extra = {}) => ({ visible: 'a plate', is_food: true, added_fat_or_sauce_likely: false, items, ...extra });
 const it = (o) => ({ count: 0, grams_from_person: true, kcal_per_100g: 150, protein_per_100g: 5, ...o });
 
-test('estimates: carbs only from reference rows, never from the model or from calories/protein', () => {
+test('estimates: carbs from reference rows, else the model’s own consistent per-100 g value (flagged); never from calories/protein', () => {
   // Mixed plate, both referenced: 46 g fried egg (0.83/100 g) + 120 g fries (37.2/100 g) = 45 g.
   const e = validateEstimate(raw([it({ name: 'fried egg', match: 'fried_egg', grams: 46 }), it({ name: 'french fries', match: 'french_fries', grams: 120 })]),
     { portion: 'one fried egg (about 46 g) and about 120 g of fries' });
   assert.equal(e.carbsG, 45);
   assert.deepEqual(e.items.map((i) => i.carbsG), [0.4, 44.6]);
-  // One unreferenced item makes the total unknown, not a partial number.
-  const mixed = validateEstimate(raw([it({ name: 'white rice', match: 'white_rice', grams: 200 }), it({ name: 'jollof sauce', match: 'other', grams: 100 })]),
+  assert.equal(e.carbsBasis, 'reference');
+  // An unreferenced item with the model's own (energy-consistent) carbs: known, flagged as mixed.
+  const mixed = validateEstimate(raw([it({ name: 'white rice', match: 'white_rice', grams: 200 }), it({ name: 'jollof sauce', match: 'other', grams: 100, carbs_per_100g: 12 })]),
     { portion: 'about 200 g of rice and 100 g of sauce' });
-  assert.equal(mixed.status, 'ok');
-  assert.equal(mixed.carbsG, null);
-  assert.deepEqual(mixed.items.map((i) => i.carbsG), [56.3, null]);
-  assert.ok(mixed.notes.some((n) => /Carbohydrate not estimated/.test(n)));
+  assert.deepEqual([mixed.status, mixed.carbsG, mixed.carbsBasis], ['ok', 68, 'mixed']);
+  assert.deepEqual(mixed.items.map((i) => i.carbsG), [56.3, 12]);
+  assert.ok(mixed.notes.some((n) => /model’s estimates, not reference values/.test(n)));
+  // Without a model value (older outputs), or with one that contradicts its own energy: unknown, not partial.
+  const old = validateEstimate(raw([it({ name: 'white rice', match: 'white_rice', grams: 200 }), it({ name: 'jollof sauce', match: 'other', grams: 100 })]), { portion: 'about 200 g of rice and 100 g of sauce' });
+  assert.deepEqual([old.carbsG, old.items[1].carbsG], [null, null]);
+  assert.ok(old.notes.some((n) => /Carbohydrate not estimated/.test(n)));
+  const odd = validateEstimate(raw([it({ name: 'jollof sauce', match: 'other', grams: 100, kcal_per_100g: 60, protein_per_100g: 2, carbs_per_100g: 60 })]), { portion: '100 g' });
+  assert.equal(odd.carbsG, null, '60 g carbs + 2 g protein = 248 kcal per 100 g cannot fit 60 kcal');
+  assert.ok(odd.notes.some((n) => /didn’t fit its own energy value/.test(n)));
   // Counts use the USDA piece weight: 2 bananas = 236 g × 22.84 % = 53.9 → 54.
   const count = validateEstimate(raw([it({ name: 'banana', match: 'banana', count: 2, grams: 200, grams_from_person: false })]), { portion: 'two bananas' });
   assert.equal(count.carbsG, 54);
   // Zero-carb reference food: a known zero.
   const chicken = validateEstimate(raw([it({ name: 'chicken breast', match: 'chicken_breast', grams: 150 })]), { portion: 'about 150 g' });
   assert.equal(chicken.carbsG, 0);
-  // The model's schema is unchanged: it is never asked for carbohydrate.
-  assert.ok(!JSON.stringify(ESTIMATE_SCHEMA).includes('carb'), 'no new model output field (output size unchanged)');
+  // The model's carbohydrate field exists for unreferenced foods only; reference rows always win.
+  assert.ok(ESTIMATE_SCHEMA.properties.items.items.required.includes('carbs_per_100g'));
+  const refWins = validateEstimate(raw([it({ name: 'banana', match: 'banana', grams: 118, carbs_per_100g: 90 })]), { portion: '118 g' });
+  assert.equal(refWins.carbsG, 27, 'USDA 22.84/100 g, not the model’s 90');
 });

@@ -266,7 +266,12 @@ test('buddies see carbs only through the matching consent; carbs never create go
     assert.deepEqual([d.progress.carbsKnownG, d.progress.mealsWithoutCarbs], [120, 0]);
     assert.equal(d.target, undefined);
     assert.equal(d.carbsRemaining, undefined, 'no remaining without the target');
-    assert.ok(!JSON.stringify(d).includes('250'), 'goal not leaked');
+    // Structural check (a substring search can match digits inside the asOf timestamp).
+    const values = [];
+    const keys = [];
+    const walk = (x) => (Array.isArray(x) ? x.forEach(walk) : x && typeof x === 'object' ? Object.entries(x).forEach(([k, y]) => { keys.push(k); walk(y); }) : values.push(x));
+    walk(d);
+    assert.ok(!values.includes(250) && !keys.includes('carbsG') && !keys.includes('target'), 'goal not leaked');
 
     await a.put(`/api/buddies/${linkId}/sharing`, { progress: false, targets: true, meals: false });
     d = await view();

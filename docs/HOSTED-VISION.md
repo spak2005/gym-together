@@ -1,6 +1,11 @@
-# Hosted photo estimates (GPT-4o mini)
+# Hosted photo estimates
 
-Status:
+> **Round 16:** the release target is now **gpt-6.1-sol** with photo + optional
+> food description. Its settings, spend bounds, capacity under the $0.10/day
+> cap and release steps are in `docs/PHOTO-TEXT-ESTIMATION.md`. The
+> gpt-4o-mini notes below remain accurate for that (still supported) model.
+
+Status (round 13, gpt-4o-mini):
 - **Release authorised.** The owner authorised a live release (round 13).
   The operator restarted the production service with
   `GT_VISION_PROVIDER=openai` on 2026-10-11 at 20:42:56 UTC. The startup log

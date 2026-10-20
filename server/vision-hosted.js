@@ -1,6 +1,11 @@
-// Hosted photo-estimate adapter for OpenAI GPT-4o mini (chat/completions with
-// strict structured output). PREPARED and OFF by default (GT_VISION_PROVIDER
-// must be set to "openai" and an app budget configured).
+// Hosted photo-estimate adapter for OpenAI models (chat/completions with
+// strict structured output): release target gpt-6.1-sol, gpt-4o-mini still
+// supported. OFF by default (GT_VISION_PROVIDER must be "openai" with an app
+// budget). Model specifics (prices, reasoning, sampling, image bound) come
+// from server/vision-models.js.
+// - The exact model is checked on every answer (no silent substitute) and
+//   reported with the estimate.
+// - The person's notes are sent as a separate JSON data block (contextText).
 //
 // - The key comes from server config only: a file path or the NAME of an
 //   environment variable supplied by the operator's secure mechanism. It is
@@ -16,8 +21,9 @@
 // https://developers.openai.com/api/docs/guides/images-vision (checked 2026-10-11).
 import fs from 'node:fs';
 import sharp from 'sharp';
-import { ESTIMATE_SCHEMA, SYSTEM_PROMPT, VisionError, contextText, validateEstimate } from './vision.js';
+import { ESTIMATE_SCHEMA, NOTE_FIELDS, SYSTEM_PROMPT, VisionError, contextText, validateEstimate } from './vision.js';
 import { loadKeyFromDotenv } from './key-source.js';
+import { modelMatches, resolveHostedModel } from './vision-models.js';
 
 const MAX_ACTIVE = 3;
 const MAX_WAITING = 6;
@@ -77,6 +83,31 @@ async function readBounded(res, signal) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// Note length limits (characters) enforced by the routes before any request.
+export const NOTE_LIMITS = { description: 500, portion: 200, preparation: 200, ingredients: 300, answer: 200 };
+const MESSAGE_OVERHEAD_TOKENS = 200;
+
+// Conservative input-token bound for one request. Byte-level BPE never makes
+// more tokens than UTF-8 bytes, so text is bounded by its byte length; the
+// image by the model profile's (or operator's) image bound.
+export function inputTokenBound(r, userText) {
+  return Buffer.byteLength(SYSTEM_PROMPT) + Buffer.byteLength(JSON.stringify(strictSchema())) + Buffer.byteLength(userText) + r.imageTokensMax + MESSAGE_OVERHEAD_TOKENS;
+}
+
+// Worst-case cost (micro-USD) of one request with this text: every input
+// token plus the full output cap (reasoning included), at the model's prices.
+export function reservationMicro(r, userText) {
+  return Math.ceil(inputTokenBound(r, userText) * r.priceInputPerM + r.maxOutputTokens * r.priceOutputPerM);
+}
+
+// The largest possible reservation: every note at its length limit in 4-byte
+// characters. Used to check that at least one estimate fits the daily cap.
+export function worstCaseMicro(v) {
+  const r = resolveHostedModel(v);
+  const ctx = Object.fromEntries(Object.entries(NOTE_LIMITS).map(([k, n]) => [k, '\u{1F600}'.repeat(n)]));
+  return reservationMicro(r, contextText(ctx));
+}
+
 export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now, budget = null, env = process.env } = {}) {
   const v = config.vision;
   if (!/^https:\/\//.test(v.baseUrl) || !v.model) throw new Error('Hosted vision needs an https GT_VISION_BASE_URL and GT_VISION_MODEL.');
@@ -92,6 +123,7 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
   const label = v.label || v.model;
   const apiKey = () => (v.apiKeyFile ? fs.readFileSync(v.apiKeyFile, 'utf8').trim() : String(env[v.apiKeyEnv] || '').trim());
   const schema = strictSchema();
+  const r = resolveHostedModel(v); // refuses unsafe prices / output caps / efforts
 
   let pausedUntil = 0;
   let pauseReason = '';
@@ -119,6 +151,27 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
     if (next) next.resolve();
     else active--;
   };
+
+  // No tools, no retries, store:false. Sampling parameters only where the
+  // model supports them; reasoning effort only for reasoning models.
+  function requestBody(context, image) {
+    const body = {
+      model: v.model,
+      max_completion_tokens: r.maxOutputTokens,
+      store: false,
+      response_format: { type: 'json_schema', json_schema: { name: 'meal_estimate', strict: true, schema } },
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: [
+          { type: 'text', text: contextText(context) },
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image.toString('base64')}`, detail: v.imageDetail } },
+        ] },
+      ],
+    };
+    if (r.temperature !== null) body.temperature = r.temperature;
+    if (r.reasoningEffort) body.reasoning_effort = r.reasoningEffort;
+    return body;
+  }
 
   async function call(jpeg, context, signal, reservation) {
     if (signal?.aborted) {
@@ -157,20 +210,7 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
         redirect: 'error',
         signal: controller.signal,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify({
-          model: v.model,
-          temperature: 0.1,
-          max_completion_tokens: v.maxOutputTokens,
-          store: false,
-          response_format: { type: 'json_schema', json_schema: { name: 'meal_estimate', strict: true, schema } },
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: [
-              { type: 'text', text: contextText(context) },
-              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image.toString('base64')}`, detail: v.imageDetail } },
-            ] },
-          ],
-        }),
+        body: JSON.stringify(requestBody(context, image)),
       });
       text = await readBounded(res, controller.signal);
     } catch (err) {
@@ -218,18 +258,38 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
     }
 
     budget.settle(reservation, body?.usage);
+    // Every answer must come from the configured model (or a dated snapshot
+    // of exactly it). A substitute's answer is billed but never used.
+    if (!modelMatches(v.model, body?.model)) {
+      throw new VisionError('model_mismatch', 'The estimate came from an unexpected model, so it was not used. Enter the numbers yourself.');
+    }
+    const choice = body?.choices?.[0];
+    if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') {
+      throw new VisionError('refused', 'The estimator declined this photo or description. Enter the numbers yourself.');
+    }
     // Output cap reached: the JSON is cut off. Say so plainly (and visibly in
     // evaluations) rather than reporting it as unreadable.
-    if (body?.choices?.[0]?.finish_reason === 'length') {
+    if (choice?.finish_reason === 'length') {
       throw new VisionError('truncated', 'The estimate came back incomplete. Try again or enter the numbers yourself.');
     }
     let raw;
     try {
-      raw = JSON.parse(body.choices[0].message.content);
+      raw = JSON.parse(choice.message.content);
     } catch {
       throw new VisionError('malformed', 'The estimate came back unreadable. Enter the numbers yourself.');
     }
-    return { ...validateEstimate(raw, context), provider: label };
+    const u = body.usage || {};
+    return {
+      ...validateEstimate(raw, context),
+      provider: label,
+      model: body.model, // the identity actually reported by the provider
+      meta: {
+        requestedModel: v.model,
+        reasoningEffort: r.reasoningEffort,
+        usage: { promptTokens: u.prompt_tokens ?? null, completionTokens: u.completion_tokens ?? null, reasoningTokens: u.completion_tokens_details?.reasoning_tokens ?? null },
+        notesUsed: NOTE_FIELDS.filter((k) => context?.[k]),
+      },
+    };
   }
 
   function pause(ms, reason) {
@@ -240,13 +300,16 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
   return {
     hosted: true,
     keySource, // 'file' | 'dotenv' | 'environment' (never the value)
+    model: r, // resolved request/pricing profile (no secrets)
     budget,
     status: () => (clock() < pausedUntil
       ? { available: false, code: 'unreachable', reason: pauseReason }
       : { available: true, label, typicalSeconds: v.typicalSeconds || null }),
     async estimate({ jpeg, context, signal, userId }) {
       if (clock() < pausedUntil) throw new VisionError('unreachable', pauseReason);
-      const reservation = budget.reserve(userId);
+      // Reserve this request's own worst case (its notes, the image bound and
+      // the full output cap) before anything is queued or sent.
+      const reservation = budget.reserve(userId, reservationMicro(r, contextText(context)));
       if (!reservation) throw new VisionError('budget', 'Photo estimates have reached today’s limit. Enter the numbers yourself.');
       try {
         await acquire(signal);

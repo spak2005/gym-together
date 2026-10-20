@@ -124,14 +124,19 @@ targets can have):
 - **Edit:** a missing value (older app) keeps the stored carbs; null clears
   them.
 - **Recent meals and reuse** carry the carb value, known or unknown.
-- **Photo estimates:**
-  - Carbohydrate comes **only** from the USDA rows, as grams × carbs per
-    100 g, rounded at the end.
-  - If any counted item is not in the table (the model's own guess), the
-    estimate's carbs are **unknown**, with a note.
-  - The model is not asked for carbohydrate. Its output schema is
-    unchanged, so the hosted model's 350-token output analysis still
-    applies.
+- **Photo estimates** (updated in round 16; see
+  `docs/PHOTO-TEXT-ESTIMATION.md`):
+  - A food that matches a USDA row always uses the USDA value, as grams ×
+    carbs per 100 g, rounded at the end.
+  - Since round 16 the model also gives its own carbs per 100 g for every
+    item. For a food with no USDA row, that value is used only if it fits
+    the model's own energy value (4 × (carbs + protein) ≤ 1.2 × kcal + 10).
+    Otherwise that item's carbs, and so the estimate's, are **unknown**,
+    with a note.
+  - When any carbs come from the model, the estimate says so
+    (`carbsBasis: "mixed"`) and the card notes it.
+  - Older outputs without the field leave unreferenced items unknown, as
+    before. Carbs are still never derived from calories or protein.
   - Small unsized low-energy items are left out exactly as they are for
     calories.
   - Estimates saved before this change have no carb field and are treated
@@ -198,8 +203,10 @@ existing row is changed.
   - legacy versions treated as automatic, and g/kg only with a weight;
   - coverage and remaining semantics;
   - USDA carbohydrate rows;
-  - reference-only estimate carbs (mixed plate 45 g, unknown when any item
-    is unreferenced, counts, a known zero), with the model schema unchanged.
+  - estimate carbs: reference first (mixed plate 45 g, counts, a known
+    zero), the model's own consistent value for unreferenced items (flagged
+    as mixed), unknown when missing or inconsistent; the reference always
+    wins over the model.
 - **`test/api/carbs.test.js`:**
   - migration of a version-2 database with rows, which are left untouched;
   - an existing user getting an automatic goal with no new version;

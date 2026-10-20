@@ -42,3 +42,15 @@ export function limit(limiter, key) {
   if (!r.ok) throw new HttpError(429, 'rate_limited', 'Too many attempts. Please wait a little and try again.', { retryAfter: r.retryAfter });
   limiter.hit(key);
 }
+
+// Free text from people (food notes): must be a string; Unicode-normalized
+// (NFC); control, format (zero-width, bidi override) and line-break
+// characters become spaces; whitespace collapsed; at most `max` characters
+// (code points). It is stored and sent to a model only as data.
+export function freeText(value, max, field, label) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') throw bad(field, `${label} must be text.`);
+  const v = value.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if ([...v].length > max) throw bad(field, `${label} must be at most ${max} characters.`);
+  return v;
+}

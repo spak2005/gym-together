@@ -8,7 +8,8 @@ import { VisionError } from '../vision.js';
 import { calorieStatus, carbsConsumed, carbsRemaining, dayTotals, ledgerChange, mealView, snapshot, targetFor } from '../ledger.js';
 import { addDays, isValidClock, isValidLocalDate, localDateOf, zonedTimeToUtc } from '../time.js';
 import { targetView } from './account.js';
-import { bad, idParam, limit, num, optNum, text } from '../validate.js';
+import { bad, freeText, idParam, limit, num, optNum, text } from '../validate.js';
+import { NOTE_LIMITS } from '../vision-hosted.js';
 import { toKg } from '../nutrition.js';
 
 const BACKDATE_DAYS = 60;
@@ -19,13 +20,17 @@ function requireProfile(db, user) {
   return p;
 }
 
-function readContext(src) {
-  return {
-    portion: text(src.portion, 200, 'portion', 'Portion'),
-    preparation: text(src.preparation, 200, 'preparation', 'Preparation'),
-    ingredients: text(src.ingredients, 300, 'ingredients', 'Ingredients'),
-  };
+// The person's notes for an estimate. All optional; normalized and bounded
+// here so stored drafts, the model request and its cost reservation all see
+// the same text. `description` is the free food description shown with the
+// photo; the other fields remain for older clients.
+const NOTE_LABELS = { description: 'Description', portion: 'Portion', preparation: 'Preparation', ingredients: 'Ingredients', answer: 'Answer' };
+function readContext(src, fields = ['description', 'portion', 'preparation', 'ingredients']) {
+  const out = {};
+  for (const k of fields) out[k] = freeText(src[k], NOTE_LIMITS[k], k, NOTE_LABELS[k]);
+  return out;
 }
+const sameContext = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function draftView(d, pending = false) {
   return {
@@ -149,11 +154,19 @@ export function register(router, ctx) {
 
   function startEstimate(d, user, context, jpeg) {
     const controller = new AbortController();
-    const promise = (async () => {
+    const job = { user, controller, context, promise: null };
+    // The notes are kept with the draft as soon as an estimate starts, so they
+    // survive a stop, a failure or a reload.
+    db.prepare("UPDATE drafts SET context_json = ? WHERE id = ? AND user_id = ? AND status = 'open'").run(JSON.stringify(context), d.id, user);
+    job.promise = (async () => {
       try {
         const estimate = await vision.estimate({ jpeg, context, signal: controller.signal, userId: user });
-        const r = db.prepare("UPDATE drafts SET estimate_status = ?, estimate_json = ?, estimate_error = NULL, context_json = ? WHERE id = ? AND user_id = ? AND status = 'open'")
-          .run(estimate.status, JSON.stringify(estimate), JSON.stringify(context), d.id, user);
+        // Replaced by a newer estimate (different notes): this result is stale.
+        if (jobs.get(d.id) !== job) return { stale: true };
+        // basedOn: the notes this estimate used, so the app can tell when the
+        // person has changed them since.
+        const r = db.prepare("UPDATE drafts SET estimate_status = ?, estimate_json = ?, estimate_error = NULL WHERE id = ? AND user_id = ? AND status = 'open'")
+          .run(estimate.status, JSON.stringify({ ...estimate, basedOn: context }), d.id, user);
         return { written: r.changes === 1 };
       } catch (err) {
         let e = err;
@@ -161,16 +174,15 @@ export function register(router, ctx) {
           ctx.log(`estimate failed unexpectedly: ${err?.name || 'Error'}`);
           e = new VisionError('provider_error', 'The estimate failed. Enter the numbers yourself.');
         }
-        if (e.code !== 'cancelled') {
-          db.prepare("UPDATE drafts SET estimate_status = 'failed', estimate_error = ?, estimate_json = NULL, context_json = ? WHERE id = ? AND user_id = ? AND status = 'open'")
-            .run(e.message, JSON.stringify(context), d.id, user);
+        if (e.code !== 'cancelled' && jobs.get(d.id) === job) {
+          db.prepare("UPDATE drafts SET estimate_status = 'failed', estimate_error = ?, estimate_json = NULL WHERE id = ? AND user_id = ? AND status = 'open'")
+            .run(e.message, d.id, user);
         }
         return { error: e };
       } finally {
-        jobs.delete(d.id);
+        if (jobs.get(d.id) === job) jobs.delete(d.id);
       }
     })();
-    const job = { user, controller, promise };
     jobs.set(d.id, job);
     return job;
   }
@@ -188,12 +200,19 @@ export function register(router, ctx) {
   router.add('POST', '/api/drafts/:id/estimate', async ({ params, user, json, res }) => {
     const d = ownDraft(user, params.id);
     const b = await json();
-    const context = { ...readContext(b), answer: text(b.answer, 200, 'answer', 'Answer') };
+    const context = readContext(b, ['description', 'portion', 'preparation', 'ingredients', 'answer']);
     if (!vision.status().available) {
       throw new HttpError(503, 'vision_unavailable', vision.status().reason);
     }
     if (!d.photo_id) throw bad('photo', 'Add a photo to get an estimate.');
     let job = jobs.get(d.id);
+    // Same notes: join the running estimate. Changed notes: the running one
+    // would answer an old question, so stop it and start afresh.
+    if (job && !sameContext(job.context, context)) {
+      job.controller.abort();
+      jobs.delete(d.id);
+      job = null;
+    }
     const created = !job;
     if (!job) {
       limit(limiters.estimate, user);

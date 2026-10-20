@@ -44,16 +44,18 @@ export const PLAN = ['banana', 'rice', 'pizza', 'egg_fries', 'chicken_zucchini',
 const EVAL_USER = 1; // direct mode: one synthetic user id in the isolated ledger
 
 // The app's hosted-provider settings for this run (the key stays in the env var).
-export function evalEnv(keyEnv, env = process.env) {
+export function evalEnv(keyEnv, env = process.env, limits = { maxRequests: MAX_REQUESTS, maxUsd: MAX_USD }, model = env.GT_VISION_MODEL || 'gpt-4o-mini') {
   return {
     GT_VISION_PROVIDER: 'openai',
     GT_VISION_BASE_URL: env.GT_VISION_BASE_URL || 'https://api.openai.com/v1',
-    GT_VISION_MODEL: env.GT_VISION_MODEL || 'gpt-4o-mini',
+    GT_VISION_MODEL: model,
     GT_VISION_API_KEY_ENV: keyEnv,
-    GT_VISION_TIMEOUT_MS: '20000',
-    GT_VISION_LABEL: 'OpenAI gpt-4o-mini',
-    GT_VISION_DAILY_BUDGET_USD: String(MAX_USD),
-    GT_VISION_PER_USER_DAILY: String(MAX_REQUESTS),
+    GT_VISION_TIMEOUT_MS: env.GT_VISION_TIMEOUT_MS || '20000',
+    GT_VISION_LABEL: `OpenAI ${model}`,
+    GT_VISION_DAILY_BUDGET_USD: String(limits.maxUsd),
+    GT_VISION_PER_USER_DAILY: String(limits.maxRequests),
+    // Optional operator settings, passed through unchanged (validated by the model profile).
+    ...Object.fromEntries(['GT_VISION_IMAGE_TOKENS_MAX', 'GT_VISION_MAX_OUTPUT_TOKENS', 'GT_VISION_REASONING_EFFORT', 'GT_VISION_API_KEY_DOTENV'].filter((k) => env[k]).map((k) => [k, env[k]])),
   };
 }
 
@@ -77,9 +79,9 @@ export function ledgerTotals(db) {
 
 // Every row ever reserved counts as an attempt (conservative: even ones the
 // provider did not charge). Spend counts reserved, settled and unknown rows.
-function allowance(db, reserveMicro) {
+function allowance(db, reserveMicro, limits = { maxRequests: MAX_REQUESTS, maxUsd: MAX_USD }) {
   const t = ledgerTotals(db);
-  return { ...t, ok: t.attempts < MAX_REQUESTS && t.micro + reserveMicro <= MAX_USD * 1e6 };
+  return { ...t, ok: t.attempts < limits.maxRequests && t.micro + reserveMicro <= limits.maxUsd * 1e6 };
 }
 
 // Error details safe to keep: codes and names only; anything key-like removed.
@@ -103,8 +105,11 @@ function writeSummary(dir, summary) {
 
 // Direct-adapter mode. fetchImpl is injectable for offline tests only; the
 // real run uses Node's fetch (and so the environment's egress path).
-export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbFile = LEDGER, fetchImpl = fetch, log = console.log } = {}) {
-  const config = loadConfig({ ...evalEnv(keyEnv, env), GT_RUNTIME_DIR: path.join(dir, 'unused-runtime') });
+// `plan` items are { key, description? } (public fixture name + optional
+// food notes); `limits` are this harness's own totals across runs.
+export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbFile = LEDGER, fetchImpl = fetch, log = console.log,
+  plan = PLAN.map((key) => ({ key })), limits = { maxRequests: MAX_REQUESTS, maxUsd: MAX_USD }, model, mode = 'direct-adapter' } = {}) {
+  const config = loadConfig({ ...evalEnv(keyEnv, env, limits, model), GT_RUNTIME_DIR: path.join(dir, 'unused-runtime') });
   const v = config.vision;
   const db = openDatabase(dbFile);
   const rows = [];
@@ -122,7 +127,7 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
     obs.headersMs = Math.round(performance.now() - t0);
     obs.pending = res.clone().text().then((t) => {
       const j = JSON.parse(t);
-      obs.usage = j.usage ? { prompt_tokens: j.usage.prompt_tokens, completion_tokens: j.usage.completion_tokens } : null;
+      obs.usage = j.usage ? { prompt_tokens: j.usage.prompt_tokens, completion_tokens: j.usage.completion_tokens, reasoning_tokens: j.usage.completion_tokens_details?.reasoning_tokens ?? null } : null;
       obs.finishReason = j.choices?.[0]?.finish_reason ?? null;
       obs.providerModel = typeof j.model === 'string' ? j.model : null;
       obs.providerErrorCode = j.error?.code || j.error?.type || null;
@@ -137,13 +142,15 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
     if (pending) await Promise.race([pending, new Promise((r) => setTimeout(r, 1000).unref())]);
   };
   const before = ledgerTotals(db);
+  let resolved = null;
   try {
     const vision = createVision(config, { budget: hostedBudget(db, v), fetchImpl: observed });
+    resolved = vision.model;
     const reserve = worstCaseMicro(v);
-    for (const key of PLAN) {
-      const room = allowance(db, reserve);
+    for (const { key, description = '' } of plan) {
+      const room = allowance(db, reserve, limits);
       if (!room.ok) {
-        stopped = `limit reached: ${room.attempts}/${MAX_REQUESTS} requests, $${(room.micro / 1e6).toFixed(6)} of $${MAX_USD} counted`;
+        stopped = `limit reached: ${room.attempts}/${limits.maxRequests} requests, $${(room.micro / 1e6).toFixed(6)} of $${limits.maxUsd} counted`;
         break;
       }
       const cs = CASES.find((x) => x.key === key);
@@ -153,7 +160,7 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
       let est = null;
       let error = null;
       try {
-        est = await vision.estimate({ jpeg: data, context: { portion: cs.portion, preparation: '', ingredients: '', answer: '' }, userId: EVAL_USER });
+        est = await vision.estimate({ jpeg: data, context: { description, portion: cs.portion, preparation: '', ingredients: '', answer: '' }, userId: EVAL_USER });
       } catch (err) {
         error = err.code ? { code: err.code, message: err.message } : safeError(err);
       }
@@ -162,10 +169,11 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
       const spend = db.prepare('SELECT status, reserved_micro, actual_micro FROM vision_spend ORDER BY id DESC LIMIT 1').get();
       const ref = reference(cs);
       const row = {
-        case: key, portion: cs.portion, adapterMs, ...obs, error,
+        case: key, description: description || null, portion: cs.portion, adapterMs, ...obs, error,
         estimateStatus: est?.status ?? null, kcal: est?.kcal ?? null, kcalLow: est?.kcalLow ?? null, kcalHigh: est?.kcalHigh ?? null,
-        proteinG: est?.proteinG ?? null, question: est?.question ?? null,
-        items: (est?.items || []).map((i) => ({ name: i.name, grams: i.grams, basis: i.basis, gramsFrom: i.gramsFrom })),
+        proteinG: est?.proteinG ?? null, carbsG: est?.carbsG ?? null, question: est?.question ?? null, model: est?.model ?? null,
+        uncertainties: est?.uncertainties ?? null,
+        items: (est?.items || []).map((i) => ({ name: i.name, grams: i.grams, basis: i.basis, gramsFrom: i.gramsFrom, kcal: i.kcal, carbsG: i.carbsG })),
         reference: ref, grade: grade(est, ref), spend: spend ? { ...spend } : null,
       };
       rows.push(row);
@@ -181,11 +189,11 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
     const after = ledgerTotals(db);
     db.close();
     const summary = {
-      at: new Date().toISOString(), mode: 'direct-adapter',
+      at: new Date().toISOString(), mode,
       note: 'Same hosted adapter and app budget, called in-process; latency is adapter + provider only, not full-app HTTP.',
       model: v.model, requestsThisRun: after.attempts - before.attempts, stopped,
       countedThisRunUsd: (after.micro - before.micro) / 1e6, ledgerTotal: { requests: after.attempts, usd: after.micro / 1e6 },
-      limits: { maxRequestsTotal: MAX_REQUESTS, maxUsdTotal: MAX_USD, maxOutputTokens: v.maxOutputTokens, imageDetail: v.imageDetail, timeoutMs: v.timeoutMs },
+      limits: { maxRequestsTotal: limits.maxRequests, maxUsdTotal: limits.maxUsd, maxOutputTokens: resolved?.maxOutputTokens ?? null, reasoningEffort: resolved?.reasoningEffort ?? null, imageTokensMax: resolved?.imageTokensMax ?? null, imageDetail: v.imageDetail, timeoutMs: v.timeoutMs },
       rows,
     };
     summary.file = writeSummary(dir, summary);

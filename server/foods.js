@@ -45,6 +45,16 @@ export const FOODS = [
   { key: 'broccoli', fdcId: 169967, label: "broccoli, boiled", kcal: 35, protein: 2.38, carbs: 7.18, names: ["broccoli"] },
   { key: 'zucchini', fdcId: 169292, label: "zucchini, cooked", kcal: 15, protein: 1.14, carbs: 2.69, names: ["zucchini", "courgette", "grilled zucchini"] },
   { key: 'almonds', fdcId: 170567, label: "almonds", kcal: 579, protein: 21.15, carbs: 21.55, names: ["almonds"] },
+  // Added fats and sweeteners people often state ("fried in 1 tbsp oil"), so a
+  // stated amount is computed from a reference instead of being dropped.
+  // Common cooking oils share the same values (884 kcal, 0 protein, 0 carbs per
+  // 100 g); "cooking oil" uses USDA's canola row and says so in its label.
+  { key: 'olive_oil', fdcId: 171413, label: "olive oil", kcal: 884, protein: 0, carbs: 0, exactNameOnly: true, names: ["olive oil", "extra virgin olive oil"] },
+  { key: 'cooking_oil', fdcId: 172336, label: "cooking oil (USDA canola values)", kcal: 884, protein: 0, carbs: 0, exactNameOnly: true, names: ["oil", "cooking oil", "vegetable oil", "sunflower oil", "canola oil", "rapeseed oil", "frying oil"] },
+  { key: 'butter', fdcId: 173410, label: "butter, salted", kcal: 717, protein: 0.85, carbs: 0.06, exactNameOnly: true, names: ["butter", "salted butter"] },
+  { key: 'mayonnaise', fdcId: 171009, label: "mayonnaise", kcal: 680, protein: 0.96, carbs: 0.57, exactNameOnly: true, names: ["mayonnaise", "mayo"] },
+  { key: 'sugar', fdcId: 169655, label: "granulated sugar", kcal: 387, protein: 0, carbs: 99.98, exactNameOnly: true, names: ["sugar", "white sugar", "table sugar"] },
+  { key: 'honey', fdcId: 169640, label: "honey", kcal: 304, protein: 0.3, carbs: 82.4, exactNameOnly: true, names: ["honey"] },
 ];
 
 const byKey = new Map(FOODS.map((f) => [f.key, f]));
@@ -63,6 +73,9 @@ const words = (s) => normalize(String(s).replace(/_/g, ' ')).split(' ').filter((
 // counts. No fuzzy matching: "jollof rice" must not borrow plain rice values.
 export function findFood(match, name) {
   const keyed = byKey.get(match);
+  // Pure fats and sweeteners match only by their exact name, so "butter
+  // chicken" or "salad with oil" can never be computed as butter or oil.
+  if (keyed?.exactNameOnly) return keyed.names.includes(normalize(name)) ? keyed : (byName.get(normalize(name)) || null);
   if (keyed) {
     const nameWords = new Set(words(name));
     const foodWords = [keyed.key, keyed.label, ...keyed.names].flatMap(words);

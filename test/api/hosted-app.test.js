@@ -41,7 +41,7 @@ function fakeProvider() {
     }
     if (step === 'error') return new Response('{"error":{"code":"server_error"}}', { status: 500 });
     const content = { visible: 'a plate', is_food: true, added_fat_or_sauce_likely: false, items: items[step.slice(3)] };
-    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }], usage: { prompt_tokens: 8900, completion_tokens: 140 } }), { status: 200 });
+    return new Response(JSON.stringify({ model: 'gpt-4o-mini-2024-07-18', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }], usage: { prompt_tokens: 8900, completion_tokens: 140 } }), { status: 200 });
   };
   fn.calls = 0;
   fn.plan = plan;

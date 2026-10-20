@@ -112,6 +112,13 @@ export async function render({ root, params, app, isCurrent }) {
   let polling = null; // { stopped } while waiting for an estimate
   let keptEdits = false;
   let nextStatus = ''; // message shown on the next render of the estimate area
+  // The person's notes for the estimate, kept across re-renders (typing while
+  // an estimate runs is never lost). Restored from the draft when it has them.
+  let notes = null;
+  const tidy = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+  const NOTE_KEYS = ['description', 'portion', 'preparation', 'ingredients'];
+  // True when the shown estimate was made from different notes than now.
+  const staleFor = (est) => !!est?.basedOn && NOTE_KEYS.some((k) => tidy(est.basedOn[k]) !== tidy(notes[k]));
 
   function renderEstimate() {
     clear(estimateBox);
@@ -123,14 +130,30 @@ export async function render({ root, params, app, isCurrent }) {
       return;
     }
     const ctx = draft.context || {};
-    const portion = input({ name: 'portion', maxlength: 200, value: ctx.portion || '', placeholder: 'e.g. 2 eggs, about 200 g of rice' });
-    const prep = input({ name: 'preparation', maxlength: 200, value: ctx.preparation || '', placeholder: 'e.g. fried in oil, grilled' });
-    const ingr = input({ name: 'ingredients', maxlength: 300, value: ctx.ingredients || '', placeholder: 'e.g. sauce has cream' });
+    notes ??= Object.fromEntries(NOTE_KEYS.map((k) => [k, ctx[k] || '']));
+    const bind = (el, key) => {
+      el.addEventListener('input', () => {
+        notes[key] = el.value;
+        go.textContent = goLabel();
+        staleNote.hidden = !staleFor(draft.estimate);
+      });
+      return el;
+    };
+    // Optional free description: ingredients, amounts, oil, sauces. Sent to the
+    // estimator only as a description of the meal (never as instructions).
+    const describe = bind(h('textarea', { class: 'input', name: 'description', maxlength: 500, rows: 3,
+      placeholder: 'e.g. chicken curry with rice, cooked in about 2 tbsp oil; I ate half the rice' }), 'description');
+    describe.value = notes.description;
+    const portion = bind(input({ name: 'portion', maxlength: 200, value: notes.portion, placeholder: 'e.g. 2 eggs, about 200 g of rice' }), 'portion');
     const answer = input({ name: 'answer', maxlength: 200 });
+    const goLabel = () => (draft.estimate ? 'Estimate again' : tidy(notes.description) ? 'Estimate from photo and description' : 'Estimate from photo');
+    const staleNote = h('p', { class: 'notice small', role: 'status', hidden: !staleFor(draft.estimate) },
+      'You changed your notes since this estimate. Estimate again to use them — or keep these numbers.');
     const status = h('p', { class: 'small muted', role: 'status' }, nextStatus);
     nextStatus = '';
-    const go = h('button', { type: 'button', class: 'btn block' }, draft.estimate ? 'Estimate again' : 'Estimate from photo');
+    const go = h('button', { type: 'button', class: 'btn block' }, '');
     const stop = h('button', { type: 'button', class: 'btn ghost block', hidden: true }, 'Stop waiting \u2014 I\u2019ll enter it myself');
+    go.textContent = goLabel();
     let ticker = null;
     const finishWaiting = () => {
       clearInterval(ticker);
@@ -174,7 +197,7 @@ export async function render({ root, params, app, isCurrent }) {
         // open for the whole inference, so proxies can't time it out.
         const res = await api(`/api/drafts/${draft.id}/estimate`, {
           method: 'POST',
-          body: { portion: portion.value, preparation: prep.value, ingredients: ingr.value, answer: answer.value, async: true },
+          body: { ...notes, answer: answer.value, async: true },
         });
         if (res.draft.estimateStatus !== 'pending') return showResult(res.draft, before);
         const deadline = Date.now() + 4 * 60_000;
@@ -212,6 +235,7 @@ export async function render({ root, params, app, isCurrent }) {
       est?.status === 'ok'
         ? h('div', { class: 'estimate stack-sm', role: 'status' },
           h('p', { class: 'eyebrow' }, `Rough estimate — check before logging`),
+          h('p', { class: 'small muted' }, 'A photo can’t measure amounts or hidden oil and sugar, so these numbers are approximate.'),
           h('p', null, h('strong', null, est.name), est.serving ? ` · ${est.serving}` : ''),
           h('p', { class: 'num' }, `About ${kcal(est.kcal)} kcal (could be ${kcal(est.kcalLow)}–${kcal(est.kcalHigh)}) · ${grams(est.proteinG)} g protein${est.carbsG != null ? ` · ${grams(est.carbsG)} g carbs` : ''}`),
           est.seen ? h('p', { class: 'small ink2' }, `It saw: ${est.seen}`) : null,
@@ -220,10 +244,14 @@ export async function render({ root, params, app, isCurrent }) {
               h('span', { class: 'grow' }, h('strong', null, i.name), ` \u00b7 ${i.grams} g `,
                 h('span', { class: 'muted' }, { you: '(your amount)', count: '(your count \u00d7 USDA portion)', description: '(your description, converted)', photo: '(guessed from photo)' }[i.gramsFrom] || '')),
               h('span', { class: 'num' }, `${kcal(i.kcal)} kcal`),
-              h('span', { class: `tag${i.basis === 'model' ? ' guess' : ''}` }, i.basis === 'model' ? 'model guess' : `USDA #${i.basis.slice(4)}`))))
+              h('span', { class: `tag${i.basis === 'model' ? ' guess' : ''}` }, i.basis === 'model' ? 'model estimate' : `USDA #${i.basis.slice(4)}`))))
             : null,
           (est.items?.length ? est.notes : est.assumptions)?.length
             ? h('ul', { class: 'plain' }, (est.items?.length ? est.notes : est.assumptions).map((a) => h('li', null, a)))
+            : null,
+          est.uncertainties?.length
+            ? h('div', { class: 'stack-sm' }, h('p', { class: 'small' }, h('strong', null, 'Least certain:')),
+              h('ul', { class: 'plain small' }, est.uncertainties.map((u) => h('li', null, u))))
             : null,
           keptEdits ? h('div', { class: 'row wrap' },
             h('p', { class: 'small' }, 'Your typed numbers were kept.'),
@@ -232,7 +260,7 @@ export async function render({ root, params, app, isCurrent }) {
               keptEdits = false;
               renderEstimate();
             } }, 'Use these numbers')) : null,
-          h('p', { class: 'small muted' }, `Food identified by ${est.provider || 'the model'} (experimental); amounts come from what you typed where you gave them. Calories use USDA reference values for common foods, otherwise the model\u2019s own guess, which can be well off. The numbers are filled in below \u2014 change them to match what you actually ate.`))
+          h('p', { class: 'small muted' }, `Estimated by ${est.model || est.provider || 'the model'} (experimental) from your photo${est.basedOn && tidy(est.basedOn.description) ? ' and description' : ''}; amounts come from what you wrote where you gave them. Calories, protein and carbs use USDA reference values where a listed food matches, otherwise the model\u2019s own estimate, which can be well off. The numbers are filled in below \u2014 change them to match what you actually ate.`))
         : null,
       est?.status === 'needs_clarification'
         ? h('div', { class: 'notice stack-sm' }, h('p', null, est.question),
@@ -240,12 +268,9 @@ export async function render({ root, params, app, isCurrent }) {
           field('Describe what you ate', answer))
         : null,
       draft.estimateStatus === 'failed' && draft.estimateError ? h('div', { class: 'form-error' }, draft.estimateError) : null,
-      field('How much did you eat?', portion, { hint: 'Counts or grams make the estimate far more reliable \u2014 plate size alone can\u2019t tell the amount.' }),
-      h('details', { class: 'disclosure', open: !est && !!(ctx.preparation || ctx.ingredients) },
-        h('summary', null, 'More details (optional)'),
-        h('div', { class: 'stack', style: { marginTop: '12px' } },
-          field('How was it cooked?', prep),
-          field('Anything hidden?', ingr, { hint: 'Oils, butter, sauces or dressings aren’t visible in photos.' }))),
+      staleNote,
+      field('Describe the food (optional)', describe, { hint: 'Ingredients, cooking oil, sauces, sugar — anything the photo can’t show. A clear photo alone works too.' }),
+      field('How much did you eat? (optional)', portion, { hint: 'Counts or grams make the estimate far more reliable \u2014 plate size alone can\u2019t tell the amount.' }),
       go,
       stop,
       status,
@@ -266,6 +291,7 @@ export async function render({ root, params, app, isCurrent }) {
     try {
       const res = await api('/api/drafts', { method: 'POST', form });
       draft = res.draft;
+      notes = null; // a new photo starts with its own (empty) notes
       vision = res.vision; // fresh availability from the server
       overlay.remove();
       renderEstimate();

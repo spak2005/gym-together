@@ -11,6 +11,13 @@ function int(value, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function posNum(value, integer = false) {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return integer ? Math.round(n) : n;
+}
+
 export function exactOrigin(value) {
   let u;
   try {
@@ -88,12 +95,16 @@ export function loadConfig(env = process.env, overrides = {}) {
       // which only GT_VISION_API_KEY_ENV is loaded at startup (server/key-source.js).
       apiKeyDotenv: (env.GT_VISION_API_KEY_DOTENV || '').trim(),
       imageDetail: env.GT_VISION_IMAGE_DETAIL === 'low' ? 'low' : 'high',
-      maxOutputTokens: int(env.GT_VISION_MAX_OUTPUT_TOKENS, 350),
+      // Explicit operator values only (null = use the model's profile in
+      // server/vision-models.js, which also refuses unsafe combinations).
+      maxOutputTokens: posNum(env.GT_VISION_MAX_OUTPUT_TOKENS, true),
+      reasoningEffort: (env.GT_VISION_REASONING_EFFORT || '').trim() || null,
+      imageTokensMax: posNum(env.GT_VISION_IMAGE_TOKENS_MAX, true),
       dailyBudgetUsd: Number(env.GT_VISION_DAILY_BUDGET_USD) > 0 ? Number(env.GT_VISION_DAILY_BUDGET_USD) : 0,
       perUserDaily: int(env.GT_VISION_PER_USER_DAILY, 20),
-      // USD per million tokens (gpt-4o-mini list prices checked 2026-10-11).
-      priceInputPerM: Number(env.GT_VISION_PRICE_INPUT_PER_M) > 0 ? Number(env.GT_VISION_PRICE_INPUT_PER_M) : 0.15,
-      priceOutputPerM: Number(env.GT_VISION_PRICE_OUTPUT_PER_M) > 0 ? Number(env.GT_VISION_PRICE_OUTPUT_PER_M) : 0.6,
+      // USD per million tokens; null = the model profile's documented price.
+      priceInputPerM: posNum(env.GT_VISION_PRICE_INPUT_PER_M),
+      priceOutputPerM: posNum(env.GT_VISION_PRICE_OUTPUT_PER_M),
     },
     trustProxy: env.GT_TRUST_PROXY === '1',
     ...overrides,

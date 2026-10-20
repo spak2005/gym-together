@@ -5,7 +5,9 @@ import { openDatabase } from './db.js';
 import { ensurePrivateDirs } from './config.js';
 import { HttpError, Reply, Router, baseHeaders, checkSameOrigin, parseCookies, readJson, sendJson, serveStatic } from './http.js';
 import { RateLimiter, lookupSession, sessionCookie } from './auth.js';
-import { createVision } from './vision.js';
+import { contextText, createVision } from './vision.js';
+import { reservationMicro, worstCaseMicro } from './vision-hosted.js';
+import { resolveHostedModel } from './vision-models.js';
 import { createBudget } from './vision-budget.js';
 import { createWebPushTransport, loadOrCreateVapid } from './push.js';
 import { createDispatcher } from './outbox.js';
@@ -15,24 +17,25 @@ import * as meals from './routes/meals.js';
 import * as social from './routes/social.js';
 import * as notify from './routes/notify.js';
 
-// Worst-case cost of one hosted estimate, reserved before sending: image
-// tokens for a <= 512 px photo (high detail = base 2833 + one 5667 tile; low
-// = base only, per the official images-vision table), a text allowance, and
-// the output cap.
-export function worstCaseMicro(v) {
-  const imageTokens = v.imageDetail === 'low' ? 2833 : 2833 + 5667;
-  const inputTokens = imageTokens + 1500;
-  return Math.ceil(inputTokens * v.priceInputPerM + v.maxOutputTokens * v.priceOutputPerM);
-}
+// Worst-case cost of one hosted estimate (see server/vision-hosted.js: every
+// input byte, the image bound and the whole output cap, at the model's prices).
+export { worstCaseMicro };
 
 // The hosted provider's app budget, exactly as the app builds it (also used
-// by the direct-adapter evaluation).
+// by the evaluation harnesses). Prices come from the resolved model profile,
+// never from stale defaults. Refuses a cap that cannot cover even one
+// photo-only estimate, instead of running a feature that can never work.
 export function hostedBudget(db, v, clock = Date.now) {
+  const r = resolveHostedModel(v);
+  const photoOnly = reservationMicro(r, contextText({}));
+  if (v.dailyBudgetUsd > 0 && photoOnly > v.dailyBudgetUsd * 1e6) {
+    throw new Error(`GT_VISION_DAILY_BUDGET_USD=${v.dailyBudgetUsd} cannot cover one ${v.model} estimate (worst case $${(photoOnly / 1e6).toFixed(4)}).`);
+  }
   return createBudget(db, {
     dailyUsd: v.dailyBudgetUsd,
     perUserDaily: v.perUserDaily,
     reserveMicro: worstCaseMicro(v),
-    prices: { inputPerM: v.priceInputPerM, outputPerM: v.priceOutputPerM },
+    prices: { inputPerM: r.priceInputPerM, outputPerM: r.priceOutputPerM },
     clock,
   });
 }

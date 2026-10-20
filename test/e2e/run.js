@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { chromium } from 'playwright';
 import AxeBuilder from '@axe-core/playwright';
-import { startServer } from '../helpers.js';
+import { startServer, testDir } from '../helpers.js';
+import { loadConfig } from '../../server/config.js';
+import { openDatabase } from '../../server/db.js';
+import { hostedBudget } from '../../server/app.js';
+import { createVision } from '../../server/vision.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHOTS = path.join(ROOT, 'docs', 'screenshots');
@@ -33,6 +37,7 @@ const visionEnv = LIVE ? {
 } : {};
 let srv = await startServer({ env: { GT_TRUST_PROXY: '0', ...visionEnv }, startBackground: true });
 const base = srv.origin;
+const localOrigins = new Set([base]);
 const browser = await chromium.launch();
 const externalRequests = [];
 const consoleErrors = [];
@@ -67,7 +72,7 @@ async function phone(width, height = 844) {
   page.on('request', (r) => {
     const u = new URL(r.url());
     if (!['http:', 'https:'].includes(u.protocol)) return;
-    if (u.origin !== base) externalRequests.push(r.url());
+    if (!localOrigins.has(u.origin)) externalRequests.push(r.url());
   });
   page.on('console', (m) => {
     if (m.type() === 'error') consoleErrors.push(`${width}px: ${m.text()}`);
@@ -564,6 +569,116 @@ try {
     const d = await A.page.evaluate(() => getComputedStyle(document.querySelector('.capture')).transitionDuration);
     assert.match(d, /^0s/);
   });
+
+  // ---------- Photo + optional description (release model config, FAKE provider, offline) ----------
+  // The real hosted adapter, app budget and routes; only the provider is faked
+  // (it treats an oil mentioned in the description as its own item, as the
+  // real model is asked to). No network and no paid call.
+  process.env.GT_E2E_FAKE_KEY = 'sk-fake-e2e-photo-text-000000';
+  const ptEnv = { GT_VISION_PROVIDER: 'openai', GT_VISION_BASE_URL: 'https://api.example.invalid/v1', GT_VISION_MODEL: 'gpt-6.1-sol',
+    GT_VISION_API_KEY_ENV: 'GT_E2E_FAKE_KEY', GT_VISION_TIMEOUT_MS: '5000', GT_VISION_LABEL: 'OpenAI gpt-6.1-sol', GT_VISION_DAILY_BUDGET_USD: '1.00', GT_VISION_PER_USER_DAILY: '10' };
+  const fakeModel = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const m = body.messages[1].content[0].text.match(/<person_notes>(.*)<\/person_notes>/);
+    const notes = m ? JSON.parse(m[1]) : {};
+    await new Promise((r) => setTimeout(r, 400));
+    const items = [
+      { name: 'fried egg', match: 'fried_egg', count: 1, grams: 46, grams_from_person: false, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1 },
+      { name: 'french fries', match: 'french_fries', count: 0, grams: 120, grams_from_person: false, kcal_per_100g: 312, protein_per_100g: 3, carbs_per_100g: 41 },
+    ];
+    if (/oil/i.test(notes.description || '')) items.push({ name: 'sunflower oil', match: 'cooking_oil', count: 0, grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0 });
+    const content = { visible: 'a fried egg with fries on a plate', is_food: true, added_fat_or_sauce_likely: !notes.description, items,
+      assumptions: notes.description ? ['oil amount taken from your description'] : ['portion judged from plate size', 'cooking fat not visible'] };
+    return new Response(JSON.stringify({ model: 'gpt-6.1-sol', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }],
+      usage: { prompt_tokens: 2400, completion_tokens: 900 } }), { status: 200 });
+  };
+  const ptDir = testDir();
+  const ptDb = openDatabase(path.join(ptDir, 'app.sqlite'));
+  const ptVision = loadConfig(ptEnv).vision;
+  const pt = await startServer({ env: ptEnv, dir: ptDir, db: ptDb, vision: createVision({ vision: ptVision }, { budget: hostedBudget(ptDb, ptVision), fetchImpl: fakeModel }) });
+  localOrigins.add(pt.origin);
+  const T = await phone(390);
+  try {
+    await check('Photo + description: optional text box with the photo, estimate uses it, stale notes flagged, re-estimate, edit, log', async () => {
+      const p = T.page;
+      await p.goto(pt.origin + '/');
+      await p.getByRole('button', { name: 'Create account' }).first().click();
+      await p.getByLabel('Username').fill('synthetic_textmeal');
+      await p.getByLabel('Password').fill('synthetic-password-1');
+      await p.locator('form button[type=submit]').click();
+      await p.waitForURL(/#\/onboarding/);
+      await p.getByLabel('What should we call you?').fill('Synthetic Text');
+      await p.getByRole('button', { name: 'Maintain' }).click();
+      await p.getByRole('button', { name: 'Continue' }).click();
+      await p.getByRole('button', { name: /Skip/ }).click();
+      await p.getByLabel('Calories from').fill('2000');
+      await p.getByLabel('to', { exact: true }).fill('2200');
+      await p.getByLabel('Protein each day').fill('110');
+      await p.getByRole('button', { name: 'Save and start' }).click();
+      await p.waitForURL(/#\/log$/);
+      // Photo only first: the description is optional.
+      const [chooser] = await Promise.all([p.waitForEvent('filechooser'), p.getByRole('button', { name: 'Choose photo' }).click()]);
+      await chooser.setFiles(mealFile);
+      const describe = p.getByLabel('Describe the food (optional)');
+      await describe.waitFor();
+      await p.getByRole('button', { name: 'Estimate from photo', exact: true }).click();
+      await p.locator('.estimate').getByText('Least certain:').waitFor();
+      const photoOnly = Number(await p.getByLabel('Calories').inputValue());
+      assert.ok(photoOnly > 0);
+      assert.match(await p.locator('.estimate').innerText(), /Estimated by gpt-6\.1-sol .*from your photo;/s);
+      // Adding a description marks the shown estimate as stale until re-estimated.
+      await describe.fill('Fried egg and fries, both fried in about 1 tbsp of sunflower oil.');
+      await p.getByText('You changed your notes since this estimate.').waitFor();
+      await p.getByRole('button', { name: 'Estimate again' }).click();
+      await p.locator('.est-items strong', { hasText: 'sunflower oil' }).waitFor();
+      await p.getByText('You changed your notes since this estimate.').waitFor({ state: 'hidden' });
+      const withText = Number(await p.getByLabel('Calories').inputValue());
+      assert.equal(withText - photoOnly, 124, 'the stated tablespoon of oil: 14 g × 884 kcal/100 g (USDA)');
+      const card = await p.locator('.estimate').innerText();
+      assert.match(card, /photo and description/);
+      assert.match(card, /oil amount taken from your description/);
+      assert.match(card, /can’t measure amounts or hidden oil/);
+      await noOverflow(p);
+      await p.locator('.estimate').scrollIntoViewIfNeeded();
+      await shot(p, '390-log-photo-text');
+      const a11y = await axe(p, 'log photo + text');
+      // Correct before saving: the edited numbers are what gets logged.
+      await p.getByLabel('Calories').fill(String(withText - 30));
+      await p.getByLabel('Carbs (optional)').fill('52');
+      await p.getByRole('button', { name: 'Log meal' }).click();
+      await p.waitForURL(/#\/today/);
+      const meal = await p.evaluate(async () => (await (await fetch('/api/day')).json()).meals[0]);
+      assert.deepEqual([meal.kcal, meal.carbsG, meal.source, meal.estimate.model, meal.estimate.basedOn.description],
+        [withText - 30, 52, 'photo_estimate', 'gpt-6.1-sol', 'Fried egg and fries, both fried in about 1 tbsp of sunflower oil.']);
+      return `photo only ${photoOnly} kcal → with description ${withText} kcal; logged edited ${withText - 30} kcal / 52 g carbs; ${a11y}`;
+    });
+
+    await check('Photo + description at 360 px: a 500-character description fits, is kept while estimating, no overflow', async () => {
+      const p = T.page;
+      await p.setViewportSize({ width: 360, height: 780 });
+      await p.goto(pt.origin + '/#/today');
+      await p.goto(pt.origin + '/#/log');
+      await p.getByRole('button', { name: 'Choose photo' }).waitFor();
+      const [chooser] = await Promise.all([p.waitForEvent('filechooser'), p.getByRole('button', { name: 'Choose photo' }).click()]);
+      await chooser.setFiles(mealFile);
+      const describe = p.getByLabel('Describe the food (optional)');
+      await describe.waitFor();
+      const long = 'Rice with stew and fried plantain, cooked in palm oil. '.repeat(10).slice(0, 500);
+      await describe.fill(long + ' extra text beyond the limit');
+      assert.equal((await describe.inputValue()).length, 500, 'the box itself stops at 500 characters');
+      await p.getByRole('button', { name: 'Estimate from photo and description' }).click();
+      await p.locator('.estimate').waitFor();
+      assert.equal((await describe.inputValue()).length, 500, 'kept after the result arrived');
+      await noOverflow(p);
+      await shot(p, '360-log-photo-text');
+      await p.getByRole('button', { name: 'Discard' }).click();
+      return 'ok';
+    });
+  } finally {
+    await T.ctx.close();
+    await pt.close();
+    ptDb.close();
+  }
 
   await check('No requests to any external origin', async () => {
     assert.deepEqual(externalRequests, []);

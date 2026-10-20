@@ -80,11 +80,11 @@ test('--direct: the app\'s hosted adapter and budget in-process; usage, latency 
   assert.equal(r.estimateStatus, 'ok');
   assert.equal(r.httpStatus, 200);
   assert.equal(r.finishReason, 'stop');
-  assert.deepEqual(r.usage, { prompt_tokens: 8800, completion_tokens: 110 });
+  assert.deepEqual(r.usage, { prompt_tokens: 8800, completion_tokens: 110, reasoning_tokens: null });
   assert.ok(Number.isInteger(r.adapterMs) && Number.isInteger(r.headersMs));
   assert.equal(r.spend.status, 'settled');
   assert.equal(r.spend.actual_micro, Math.ceil(8800 * 0.15 + 110 * 0.6));
-  assert.equal(s.limits.maxOutputTokens, 350);
+  assert.equal(s.limits.maxOutputTokens, 700, 'gpt-4o-mini default since the round-16 schema');
   const written = fs.readFileSync(s.file, 'utf8');
   assert.ok(!written.includes(FAKE_KEY) && !written.includes('Bearer') && !written.includes('base64'), 'no key, auth header or image in the report');
   assert.deepEqual(JSON.parse(written).rows.length, 6);

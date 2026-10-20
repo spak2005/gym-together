@@ -23,23 +23,47 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { Client } from '../helpers.js';
 import { CASES } from './vision-eval.js';
+import { contextText } from '../../server/vision.js';
+import { reservationMicro } from '../../server/vision-hosted.js';
+import { resolveHostedModel } from '../../server/vision-models.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const FIXTURES = path.join(ROOT, 'runtime/test/vision-eval');
 export const MAX_TOTAL = 6;
+// The harness's own total. Not raised silently: a gpt-6.1-sol request is
+// counted at about $0.045, so running this for the release model needs an
+// explicit GT_VERIFY_MAX_USD (e.g. 0.10, the app's daily cap) from the operator.
 export const MAX_USD = 0.05;
-export const WORST_MICRO = 1710; // per request at high detail, 350 output tokens
-// The mixed plate first, then a simple food and a prepared-food case.
-export const PLAN = ['egg_fries', 'banana', 'chicken_zucchini', 'rice', 'pizza', 'spaghetti'];
+export const LEGACY_ROW_MICRO = 1710; // rows recorded before per-request worst cases (gpt-4o-mini)
+export const MODEL = 'gpt-6.1-sol';
+// The mixed plate first (photo only), then the same plate with a description
+// stating the frying oil, then a simple food and a prepared-food case.
+export const PLAN = [
+  { key: 'egg_fries' },
+  { key: 'egg_fries', description: 'Fried egg and salted fries; both fried in about 1 tbsp of sunflower oil.' },
+  { key: 'banana' }, { key: 'chicken_zucchini' }, { key: 'rice' }, { key: 'pizza' },
+];
+
+// Worst case of one request as the server computes it (default profile for
+// the model, image bound included), for exactly the notes this harness sends.
+export function requestWorstMicro(model, notes) {
+  const r = resolveHostedModel({ model, imageDetail: 'high', priceInputPerM: null, priceOutputPerM: null, maxOutputTokens: null, reasoningEffort: null, imageTokensMax: null });
+  return reservationMicro(r, contextText(notes));
+}
 
 export function openLedger(file) {
   const db = new DatabaseSync(file);
   db.exec(`CREATE TABLE IF NOT EXISTS verify_requests (
     id INTEGER PRIMARY KEY, at TEXT NOT NULL, origin TEXT NOT NULL, case_key TEXT NOT NULL,
     outcome TEXT, ms INTEGER) STRICT`);
+  // Per-request worst case (added in round 16; older rows count as LEGACY_ROW_MICRO).
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('verify_requests') WHERE name = 'worst_micro'").get()) {
+    db.exec('ALTER TABLE verify_requests ADD COLUMN worst_micro INTEGER');
+  }
   return db;
 }
 const used = (db) => db.prepare('SELECT COUNT(*) AS n FROM verify_requests').get().n;
+const counted = (db) => db.prepare(`SELECT COALESCE(SUM(COALESCE(worst_micro, ${LEGACY_ROW_MICRO})), 0) AS m FROM verify_requests`).get().m;
 
 export function checkOrigin(origin, { allowLoopback = false } = {}) {
   let u;
@@ -56,7 +80,8 @@ export function checkOrigin(origin, { allowLoopback = false } = {}) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clean = (s) => String(s ?? '').replace(/sk-[A-Za-z0-9_-]{6,}/g, '[redacted]').slice(0, 200);
 
-export async function runVerify({ origin, dir = FIXTURES, dbFile = path.join(FIXTURES, 'production-verify.db'), stateFile = path.join(FIXTURES, 'production-verify-state.json'), max = 3, pollMs = 3000, deadlineMs = 90_000, log = console.log } = {}) {
+export async function runVerify({ origin, dir = FIXTURES, dbFile = path.join(FIXTURES, 'production-verify.db'), stateFile = path.join(FIXTURES, 'production-verify-state.json'), max = 3, pollMs = 3000, deadlineMs = 90_000, log = console.log,
+  model = MODEL, maxUsd = MAX_USD } = {}) {
   const ledger = openLedger(dbFile);
   const result = { at: new Date().toISOString(), mode: 'production-full-app', origin, checks: {}, rows: [], requestsThisRun: 0, stopped: null };
   const c = new Client(origin);
@@ -72,15 +97,17 @@ export async function runVerify({ origin, dir = FIXTURES, dbFile = path.join(FIX
     result.checks.account = handle;
     const me = (await c.get('/api/me')).body.vision;
     result.checks.vision = { available: me.available, label: me.label, estimatesLeftBefore: me.estimatesLeftToday ?? null };
-    if (!me.available || !/gpt-4o-mini/.test(me.label || '')) throw Object.assign(new Error(`hosted provider is not active (label ${me.label})`), { stop: true });
+    if (!me.available || !(me.label || '').includes(model)) throw Object.assign(new Error(`hosted provider ${model} is not active (label ${me.label})`), { stop: true });
 
-    for (const key of PLAN) {
+    for (const { key, description = '' } of PLAN) {
       if (result.requestsThisRun >= max) break;
-      if (used(ledger) >= MAX_TOTAL || (used(ledger) + 1) * WORST_MICRO > MAX_USD * 1e6) {
-        result.stopped = `limit reached: ${used(ledger)}/${MAX_TOTAL} verification requests used`;
+      const cs = CASES.find((x) => x.key === key);
+      const notes = { description, portion: cs.portion };
+      const worst = requestWorstMicro(model, notes);
+      if (used(ledger) >= MAX_TOTAL || counted(ledger) + worst > maxUsd * 1e6) {
+        result.stopped = `limit reached: ${used(ledger)}/${MAX_TOTAL} verification requests, $${(counted(ledger) / 1e6).toFixed(4)} counted; the next needs up to $${(worst / 1e6).toFixed(4)} of $${maxUsd}`;
         break;
       }
-      const cs = CASES.find((x) => x.key === key);
       const f = new FormData();
       f.append('photo', new Blob([fs.readFileSync(path.join(dir, `${key}.jpg`))], { type: 'image/jpeg' }), 'p.jpg');
       let t = performance.now();
@@ -89,10 +116,10 @@ export async function runVerify({ origin, dir = FIXTURES, dbFile = path.join(FIX
       if (up.status !== 201) throw new Error(`upload ${up.status} ${up.body?.error?.code}`);
       const id = up.body.draft.id;
       // Counted BEFORE starting: once started, the server makes exactly one provider request.
-      const row = ledger.prepare('INSERT INTO verify_requests (at, origin, case_key) VALUES (?, ?, ?)').run(new Date().toISOString(), origin, key).lastInsertRowid;
+      const row = ledger.prepare('INSERT INTO verify_requests (at, origin, case_key, worst_micro) VALUES (?, ?, ?, ?)').run(new Date().toISOString(), origin, description ? `${key}+text` : key, worst).lastInsertRowid;
       result.requestsThisRun++;
       t = performance.now();
-      const start = await c.post(`/api/drafts/${id}/estimate`, { portion: cs.portion, async: true });
+      const start = await c.post(`/api/drafts/${id}/estimate`, { ...notes, async: true });
       let d = start.body?.draft;
       let polls = 0;
       while (start.status === 202 && d?.estimateStatus === 'pending' && performance.now() - t < deadlineMs) {
@@ -105,7 +132,7 @@ export async function runVerify({ origin, dir = FIXTURES, dbFile = path.join(FIX
       ledger.prepare('UPDATE verify_requests SET outcome = ?, ms = ? WHERE id = ?').run(outcome, ms, row);
       const est = d?.estimate;
       const r = {
-        case: key, portion: cs.portion, uploadMs, endToEndMs: ms, polls, outcome,
+        case: key, description: description || null, portion: cs.portion, uploadMs, endToEndMs: ms, polls, outcome, model: est?.model ?? null, uncertainties: est?.uncertainties ?? null, carbsG: est?.carbsG ?? null,
         kcal: est?.kcal ?? null, proteinG: est?.proteinG ?? null, question: est?.question ?? null,
         items: (est?.items || []).map((i) => ({ name: i.name, grams: i.grams, basis: i.basis, gramsFrom: i.gramsFrom })),
         error: outcome === 'ok' || outcome === 'needs_clarification' ? null : clean(d?.estimateError || start.body?.error?.code),
@@ -174,14 +201,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error('Refusing: GT_VERIFY_ORIGIN must be the https origin of the camera-first deployment (no path).');
       process.exit(2);
     }
-    const missing = PLAN.filter((k) => !fs.existsSync(path.join(FIXTURES, `${k}.jpg`)));
+    const missing = [...new Set(PLAN.map((p) => p.key))].filter((k) => !fs.existsSync(path.join(FIXTURES, `${k}.jpg`)));
     if (missing.length) {
       console.error(`Refusing: public fixtures missing (${missing.join(', ')}). Run node scripts/fetch-eval-photos.js first.`);
       process.exit(2);
     }
     const arg = process.argv.find((a) => a.startsWith('--max='));
     const max = Math.max(1, Math.min(MAX_TOTAL, Number(arg?.slice(6)) || 3));
-    out = await runVerify({ origin, max });
+    // Explicit operator values only; defaults stay conservative.
+    const maxUsd = Number(process.env.GT_VERIFY_MAX_USD) > 0 ? Number(process.env.GT_VERIFY_MAX_USD) : MAX_USD;
+    out = await runVerify({ origin, max, maxUsd, model: process.env.GT_VERIFY_MODEL || MODEL });
   }
   const file = path.join(FIXTURES, `production-verify-${Date.now()}.json`);
   fs.writeFileSync(file, JSON.stringify(out, null, 2));

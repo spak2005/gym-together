@@ -47,7 +47,8 @@ test('recognised food + stated grams: energy comes from the cited USDA value, no
   assert.equal(seen.url, 'https://vision.invalid/v1/chat/completions');
   assert.equal(seen.init.redirect, 'error');
   assert.deepEqual(seen.body.response_format.json_schema.schema, ESTIMATE_SCHEMA);
-  assert.match(seen.body.messages[1].content[0].text, /Portion eaten \(user\): one medium banana/);
+  // Notes travel as a JSON data block, never spliced into instructions.
+  assert.match(seen.body.messages[1].content[0].text, /<person_notes>\{"portion":"one medium banana, about 118 g"\}<\/person_notes>$/);
   const sent = Buffer.from(seen.body.messages[1].content[1].image_url.url.split(',')[1], 'base64');
   assert.equal(Math.max((await sharp(sent).metadata()).width, (await sharp(sent).metadata()).height), 768);
 });
@@ -56,7 +57,7 @@ test('unrecognised food or guessed grams: flagged as the model’s guess with a 
   const e = validateEstimate({ ...food, added_fat_or_sauce_likely: true, items: [item({ name: 'jollof rice', match: 'other', grams: 300, grams_from_person: false, kcal_per_100g: 160, protein_per_100g: 3 })] });
   assert.equal(e.kcal, 480);
   assert.equal(e.items[0].basis, 'model');
-  assert.match(e.assumptions[0], /guessed from the photo.*model’s own guess.*not from a reference/);
+  assert.match(e.assumptions[0], /guessed from the photo.*model’s own estimate.*not from a reference/);
   assert.ok(e.kcalHigh - e.kcalLow > 400, 'guessed grams + model density → wide range');
   assert.ok(e.assumptions.some((a) => /Oil, butter or sauce/.test(a)));
 });
@@ -83,17 +84,21 @@ test('regression: one weight copied onto chicken AND zucchini asks per component
   assert.equal(two.proteinG, Math.round((150 * 2.69 + 150 * 31.02) / 100)); // USDA protein, not the model's
 });
 
-test('regression: breaded chicken never borrows the plain roasted-breast reference', () => {
+test('regression: breaded chicken never borrows the plain roasted-breast reference (its own estimate is used, flagged)', () => {
   const run1 = validateEstimate({ ...food, added_fat_or_sauce_likely: true, items: [
     item({ name: 'breaded chicken breast', match: 'chicken_breast', count: 1, grams: 150, kcal_per_100g: 250, protein_per_100g: 30 }),
     item({ name: 'zucchini', match: 'zucchini', count: 0, grams: 100, grams_from_person: false, kcal_per_100g: 20, protein_per_100g: 1 }),
   ] }, PORTION_CZ);
-  assert.equal(run1.status, 'needs_clarification');
-  assert.match(run1.question, /cover chicken breast, roasted, no skin, not breaded chicken breast \(breaded adds coating or fat/);
-  assert.equal(run1.kcal, undefined, 'no 248/263 kcal from the plain breast');
+  assert.equal(run1.status, 'ok');
+  const chicken = run1.items[0];
+  assert.deepEqual([chicken.basis, chicken.kcal], ['model', 375], '150 g × the model’s 250 kcal/100 g — never 248 kcal from the plain breast (165/100 g)');
+  assert.ok(run1.notes.some((n) => /breaded chicken breast: the reference for chicken breast, roasted, no skin was not used \(breaded adds/.test(n)));
+  assert.equal(run1.items[1].basis, 'fdc:169292', 'the plain zucchini still uses its reference');
   // Other prepared variants too; matching preparations still work.
-  assert.equal(validateEstimate({ ...food, items: [item({ name: 'fried chicken breast', match: 'chicken_breast', grams: 150 })] }, { portion: '150 g' }).status, 'needs_clarification');
-  assert.equal(validateEstimate({ ...food, items: [item({ name: 'fried rice', match: 'white_rice', grams: 200 })] }, { portion: '200 g' }).status, 'needs_clarification');
+  for (const [name, match, grams] of [['fried chicken breast', 'chicken_breast', 150], ['fried rice', 'white_rice', 200]]) {
+    const e = validateEstimate({ ...food, items: [item({ name, match, grams })] }, { portion: `${grams} g` });
+    assert.deepEqual([e.status, e.items[0].basis], ['ok', 'model'], name);
+  }
   const egg = validateEstimate({ ...food, items: [item({ name: 'fried egg', match: 'fried_egg', count: 2, grams: 0 })] }, { portion: 'two fried eggs' });
   assert.deepEqual([egg.status, egg.items[0].basis, egg.items[0].grams], ['ok', 'fdc:173423', 92]);
 });

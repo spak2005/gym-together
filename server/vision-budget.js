@@ -23,22 +23,24 @@ export function createBudget(db, { dailyUsd, perUserDaily, reserveMicro, prices,
     reserveMicro,
     // Returns a reservation id, or null when today's app budget or the
     // person's daily estimate count would be exceeded.
-    reserve(userId) {
+    // `amount` is this request's own worst case (defaults to the configured one).
+    reserve(userId, amount = reserveMicro) {
+      if (!(amount > 0)) throw new Error('A positive reservation is required.');
       const now = clock();
       const day = utcDay(now);
       return transaction(db, () => {
         const spent = db.prepare(`SELECT COALESCE(SUM(${counted}), 0) AS m FROM vision_spend WHERE day = ? AND status != 'released'`).get(day).m;
-        if (spent + reserveMicro > capMicro) return null;
+        if (spent + amount > capMicro) return null;
         const mine = db.prepare("SELECT COUNT(*) AS n FROM vision_spend WHERE day = ? AND user_id = ? AND status != 'released'").get(day, userId).n;
         if (mine >= perUserDaily) return null;
         return Number(db.prepare("INSERT INTO vision_spend (day, user_id, reserved_micro, status, created_at, updated_at) VALUES (?, ?, ?, 'reserved', ?, ?)")
-          .run(day, userId, reserveMicro, now, now).lastInsertRowid);
+          .run(day, userId, Math.ceil(amount), now, now).lastInsertRowid);
       });
     },
     // Without reported usage the worst-case reservation stays as the amount.
     settle(id, usage) {
-      const actual = usage && Number.isFinite(Number(usage.prompt_tokens)) ? usageMicro(usage, prices) : reserveMicro;
-      db.prepare("UPDATE vision_spend SET status = 'settled', actual_micro = ?, updated_at = ? WHERE id = ? AND status = 'reserved'").run(actual, clock(), id);
+      const actual = usage && Number.isFinite(Number(usage.prompt_tokens)) ? usageMicro(usage, prices) : null;
+      db.prepare("UPDATE vision_spend SET status = 'settled', actual_micro = COALESCE(?, reserved_micro), updated_at = ? WHERE id = ? AND status = 'reserved'").run(actual, clock(), id);
     },
     // The provider certainly did not run the request (never sent, or refused before work).
     release(id) {
