@@ -255,3 +255,32 @@ test('daily app budget ($0.10) and per-account limit are enforced before sending
   await assert.rejects(v.estimate({ jpeg, context: {}, userId: 8 }), (e) => e.code === 'budget', 'two unknown ~$0.045 reservations leave no room under $0.10');
   assert.equal(calls, 2);
 });
+
+// Round 20: the error actually returned live (HTTP 429). code and type differ;
+// classifying on code alone turned "no credit" into a "busy, try again" loop.
+test('no credit (429 credit_balance_exhausted / insufficient_quota): billing pause until restart, reservation released, no further requests; rate limits stay "busy"', async () => {
+  const observed = { error: { message: 'You have no credits remaining. Add credits to continue using the API...', type: 'insufficient_quota', param: null, code: 'credit_balance_exhausted' } };
+  let now = Date.parse('2026-10-20T15:00:00Z');
+  const db = memDb();
+  let calls = 0;
+  const v = createHostedVision(cfg(), { clock: () => now, budget: budgetFor(db), fetchImpl: async () => { calls++; return reply(429, observed)(); } });
+  await assert.rejects(v.estimate({ jpeg, context: {}, userId: 1 }), (e) => e instanceof VisionError && e.code === 'billing'
+    && e.message === 'Photo estimates are paused for now. Enter the numbers yourself.' && !/credit|Add credits/i.test(e.message));
+  assert.equal(calls, 1, 'one request, no retry');
+  assert.deepEqual(rows(db), [{ status: 'released', reserved_micro: reservationMicro(R(), contextText({})), actual_micro: 0 }], 'declined: nothing counted');
+  assert.deepEqual(v.status(), { available: false, code: 'paused_billing', reason: 'Photo estimates are paused for now. Enter the numbers yourself.' });
+  // Paused until the service is restarted (after credit is restored), even a day later: no further provider requests.
+  now += 24 * 3600_000;
+  await assert.rejects(v.estimate({ jpeg, context: {}, userId: 2 }), (e) => e.code === 'unreachable');
+  assert.equal(calls, 1);
+  assert.equal(v.status().available, false);
+  // The type alone (older form) and billing codes are classified the same way.
+  for (const error of [{ type: 'insufficient_quota' }, { code: 'insufficient_quota' }, { code: 'billing_hard_limit_reached', type: 'requests' }]) {
+    const b = createHostedVision(cfg(), { budget: budgetFor(memDb()), fetchImpl: reply(429, { error }) });
+    await assert.rejects(b.estimate({ jpeg, context: {}, userId: 1 }), (e) => e.code === 'billing', JSON.stringify(error));
+  }
+  // A genuine rate limit is still "busy" and does not pause.
+  const rl = createHostedVision(cfg(), { budget: budgetFor(memDb()), fetchImpl: reply(429, { error: { code: 'rate_limit_exceeded', type: 'requests', message: 'Rate limit reached' } }) });
+  await assert.rejects(rl.estimate({ jpeg, context: {}, userId: 1 }), (e) => e.code === 'busy');
+  assert.equal(rl.status().available, true);
+});

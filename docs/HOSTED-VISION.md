@@ -56,7 +56,12 @@ yet**; the evaluation below records it.
   After that the person sees "busy". There is no single global CPU queue.
 - **Account and billing errors are never retried:**
   - 401/403 pauses estimates for 10 minutes.
-  - A 429 with `insufficient_quota`/billing pauses them for 30 minutes.
+  - A 429 whose error `code` **or** `type` says the account has no usable
+    credit (`credit_balance_exhausted`, `insufficient_quota`, billing) pauses
+    them **until the service is restarted**, after an operator restores
+    credit (round 20). Classifying on `code` alone had turned the live
+    `{code: credit_balance_exhausted, type: insufficient_quota}` into "busy,
+    try again".
   - Other 429s show "busy".
   - Throughout, the app shows "enter the numbers yourself", and manual logging
     always works.

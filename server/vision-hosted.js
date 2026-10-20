@@ -29,7 +29,11 @@ const MAX_ACTIVE = 3;
 const MAX_WAITING = 6;
 const SEND_EDGE = 512;
 const AUTH_PAUSE_MS = 10 * 60_000;
-const BILLING_PAUSE_MS = 30 * 60_000;
+// No provider credit: paused until the service is restarted after an operator
+// restores credit (a timer would just send more declined requests).
+const BILLING_PAUSE_MS = Infinity;
+// Provider error code/type values that mean the account has no usable credit.
+const BILLING_RE = /insufficient_quota|credit_balance_exhausted|billing|credit/i;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 
 // OpenAI strict mode: every object closed and fully required; length/range
@@ -127,6 +131,7 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
 
   let pausedUntil = 0;
   let pauseReason = '';
+  let pauseCode = 'unreachable';
   let active = 0;
   const waiting = [];
 
@@ -242,16 +247,19 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
       body = null;
     }
     if (!res.ok) {
-      const code = body?.error?.code || body?.error?.type || '';
+      // Classify on BOTH code and type: e.g. {code:'credit_balance_exhausted',
+      // type:'insufficient_quota'}. Only these categories are used; the
+      // provider's message is never logged or shown.
+      const kinds = [body?.error?.code, body?.error?.type].filter((x) => typeof x === 'string').join(' ');
       if (res.status === 401 || res.status === 403) {
         budget.release(reservation);
         pause(AUTH_PAUSE_MS, 'Photo estimates are unavailable right now. Enter the numbers yourself.');
         throw new VisionError('provider_auth', 'Photo estimates are unavailable right now. Enter the numbers yourself.');
       }
-      if (res.status === 429 && /insufficient_quota|billing/i.test(code)) {
-        budget.release(reservation);
-        pause(BILLING_PAUSE_MS, 'Photo estimates are paused (provider credit). Enter the numbers yourself.');
-        throw new VisionError('billing', 'Photo estimates are paused right now. Enter the numbers yourself.');
+      if (res.status === 429 && BILLING_RE.test(kinds)) {
+        budget.release(reservation); // declined: nothing was charged
+        pause(BILLING_PAUSE_MS, 'Photo estimates are paused for now. Enter the numbers yourself.', 'paused_billing');
+        throw new VisionError('billing', 'Photo estimates are paused for now. Enter the numbers yourself.');
       }
       if (res.status === 429) {
         budget.release(reservation);
@@ -299,9 +307,10 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
     };
   }
 
-  function pause(ms, reason) {
+  function pause(ms, reason, code = 'unreachable') {
     pausedUntil = clock() + ms;
     pauseReason = reason;
+    pauseCode = code;
   }
 
   return {
@@ -310,7 +319,7 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
     model: r, // resolved request/pricing profile (no secrets)
     budget,
     status: () => (clock() < pausedUntil
-      ? { available: false, code: 'unreachable', reason: pauseReason }
+      ? { available: false, code: pauseCode, reason: pauseReason } // code is a category only (e.g. paused_billing)
       : { available: true, label, typicalSeconds: v.typicalSeconds || null }),
     async estimate({ jpeg, context, signal, userId }) {
       if (clock() < pausedUntil) throw new VisionError('unreachable', pauseReason);

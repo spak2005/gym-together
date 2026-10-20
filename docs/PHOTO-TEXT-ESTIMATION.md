@@ -10,10 +10,24 @@ photo cannot measure amounts or hidden fat and sugar. It shows where each
 amount and value came from, plus the model's own stated uncertainties, and
 the person corrects or re-estimates before logging.
 
-This document describes the code (round 16, repaired in round 17 after
+This document describes the code (round 16, repaired in rounds 17–20 after
 coordinator review) and its **offline** evidence. **No paid or live call was
-made by the builder**; real inference with gpt-6.1-sol is verified by the
-coordinator.
+made by the builder.**
+
+> **Status (2026-10-20): deployed, not verified, blocked on provider credit.**
+> The coordinator deployed this code with gpt-6.1-sol (low effort, standard
+> tier, $2/$10, $0.10/day, 10/person, 8,500 image bound). The first real
+> requests were declined with HTTP 429 `credit_balance_exhausted` /
+> `insufficient_quota`: the provider account has no credits. That meant 2
+> declined attempts, $0 spent and **0 successful real estimates**, so real
+> model quality, latency, reasoning headroom and tier reporting are **not
+> verified**.
+>
+> Since round 20 such an answer pauses photo estimates until the service is
+> restarted. The person sees "Photo estimates are paused for now. Enter the
+> numbers yourself.", manual logging works, and no further provider request
+> is made. A human must restore the account's existing credits (no purchase
+> or top-up was authorised here); then restart the service and verify.
 
 ## What the person sees (Log screen)
 
@@ -181,6 +195,14 @@ of exactly it. Anything else is counted as spent but never used.
 
 **Refusals:** `message.refusal`, `content_filter` or `length` → shown as
 declined or incomplete, counted, not retried.
+
+**No credit:** an HTTP 429 whose error `code` or `type` is
+`credit_balance_exhausted`, `insufficient_quota` or billing-related is
+classified as billing. The reservation is released (nothing charged),
+`status()` reports `paused_billing`, and estimates stay paused until restart,
+so there are no automatic or repeated declined requests. The provider's
+message is never shown or logged. A plain rate limit (`rate_limit_exceeded`)
+stays "busy, try again" without a pause.
 
 **Startup guards:**
 - prices below $2/$10 (e.g. the old `0.15/0.60`);
