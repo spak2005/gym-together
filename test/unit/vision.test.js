@@ -281,23 +281,63 @@ test('regression: "jollof rice" and "rice with chicken" never use plain white ri
   assert.ok(fr.notes.some((n) => /fried rice: the reference for plain white rice, cooked was not used \(fried adds/.test(n)));
 });
 
-test('fat is counted once: cooking oil not again on top of fried values, extra oil after cooking added, unclear disclosed; photo-only fried food unchanged', () => {
+test('fat is counted once, for the food it belongs to; photo-only fried food unchanged; extra fat after cooking added', () => {
   const egg = r17item({ name: 'fried egg', match: 'fried_egg', grams: 46 });
-  const oil = (fat_role) => r17item({ name: 'sunflower oil', match: 'cooking_oil', grams: 14, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role });
-  const base = r17([egg], {});
-  assert.equal(base.kcal, 90, 'photo only: the USDA fried-egg row (which includes frying fat)');
-  assert.equal(r17([egg, oil('cooking_fat')], { description: 'fried in 1 tbsp oil' }).kcal, 90);
-  assert.equal(r17([egg, oil('unclear')], { description: '1 tbsp oil' }).kcal, 90);
-  assert.equal(r17([egg, { ...oil('x'), fat_role: undefined }], { description: '1 tbsp oil' }).kcal, 90, 'older answers without fat_role: unclear');
-  assert.equal(r17([egg, oil('added_after_cooking')], { description: 'plus 1 tbsp oil drizzled on top' }).kcal, 214, '90 + 14 g × 884/100 g');
-  // An unreferenced dish named as fried is treated the same way.
-  const fish = r17item({ name: 'fried fish', match: 'other', grams: 150, kcal_per_100g: 230, protein_per_100g: 18, carbs_per_100g: 8 });
-  assert.equal(r17([fish, oil('cooking_fat')], { description: 'fried in oil' }).kcal, 345);
+  const oil = (fat_role, fat_for = []) => r17item({ name: 'sunflower oil', match: 'cooking_oil', grams: 14, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role, fat_for });
+  assert.equal(r17([egg], {}).kcal, 90, 'photo only: the USDA fried-egg row (typical frying fat included)');
+  assert.equal(r17([egg, oil('added_after_cooking', ['fried egg'])], { description: 'plus 1 tbsp oil drizzled on top' }).kcal, 214, '90 + 14 g × 884/100 g');
   // Plain food + the oil it was cooked in: counted once, as its own item.
   const rice = r17item({ name: 'boiled white rice', match: 'white_rice', grams: 200, kcal_per_100g: 130 });
-  assert.equal(r17([rice, oil('cooking_fat')], { description: 'cooked in 1 tbsp oil' }).kcal, 384);
-  // The rules the model is given say the same.
+  const r = r17([rice, oil('cooking_fat', ['boiled white rice'])], { description: 'cooked in 1 tbsp oil' });
+  assert.equal(r.kcal, 384);
+  assert.ok(r.notes.includes('sunflower oil: counted once as its own item, for boiled white rice.'));
+  // The rules the model is given.
   assert.match(SYSTEM_PROMPT, /Oil, butter or other fat: count it exactly once\./);
-  assert.match(SYSTEM_PROMPT, /if you list that food as prepared with it \(e\.g\. "fried egg"\), its values already include that fat, so do NOT list the fat again/);
-  assert.match(SYSTEM_PROMPT, /"added_after_cooking"/);
+  assert.match(SYSTEM_PROMPT, /If the notes don't mention a fat, don't list cooking fat separately/);
+  assert.match(SYSTEM_PROMPT, /put the exact names of the items it cooked in "fat_for", and give those items' values WITHOUT that fat/);
+  assert.ok(ESTIMATE_SCHEMA.properties.items.items.required.includes('fat_for'));
+});
+
+// Round 18 (coordinator findings 9 and 10, reproduced with validateEstimate).
+test('regression: a number for another component ("1 tbsp oil") never becomes the egg’s count; the egg keeps its photo amount', () => {
+  const egg = (count, grams = 70) => r17item({ name: 'fried egg', match: 'fried_egg', count, grams, grams_from_person: false, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1 });
+  const e = r17([egg(1)], { description: '1 tbsp oil' });
+  assert.deepEqual([e.items[0].grams, e.items[0].gramsFrom], [70, 'photo'], 'not 46 g "your count × USDA portion"');
+  // Counts the person actually stated for this item still work, with other numbers around.
+  for (const [desc, count, grams] of [['2 eggs', 2, 92], ['two fried eggs', 2, 92], ['a fried egg and 1 tbsp oil', 1, 46], ['1 tbsp oil and two large eggs', 2, 92]]) {
+    const x = r17([egg(count)], { description: desc });
+    assert.deepEqual([x.items[0].grams, x.items[0].gramsFrom], [grams, 'count'], desc);
+  }
+  // A stated count that disagrees with the model's is not claimed as the person's count.
+  assert.equal(r17([egg(2)], { description: '3 eggs' }).items[0].gramsFrom, 'photo');
+  const banana = r17([r17item({ name: 'banana', match: 'banana', count: 2, grams: 210, grams_from_person: false, kcal_per_100g: 89 })], { portion: 'two bananas, 200 g of yogurt' });
+  assert.deepEqual([banana.items[0].grams, banana.items[0].gramsFrom], [236, 'count']);
+  const banana2 = r17([r17item({ name: 'banana', match: 'banana', count: 1, grams: 150, grams_from_person: false, kcal_per_100g: 89 })], { portion: '1 cup of milk' });
+  assert.deepEqual([banana2.items[0].grams, banana2.items[0].gramsFrom], [150, 'photo']);
+});
+
+test('regression: mixed plate — the rice’s stated cooking oil is kept beside an unrelated fried egg (not dropped plate-wide)', () => {
+  const egg = r17item({ name: 'fried egg', match: 'fried_egg', count: 0, grams: 70, grams_from_person: false, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1 });
+  const rice = r17item({ name: 'plain cooked white rice', match: 'white_rice', grams: 150, grams_from_person: true, kcal_per_100g: 130, protein_per_100g: 3, carbs_per_100g: 28 });
+  const oil = r17item({ name: 'olive oil', match: 'olive_oil', grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role: 'cooking_fat', fat_for: ['plain cooked white rice'] });
+  const e = r17([egg, rice, oil], { description: '150 g plain rice cooked with 14 g olive oil, beside a fried egg' });
+  assert.deepEqual(e.items.map((i) => [i.name, i.basis, i.grams]), [['fried egg', 'fdc:173423', 70], ['plain cooked white rice', 'fdc:168878', 150], ['olive oil', 'fdc:171413', 14]]);
+  assert.equal(e.kcal, Math.round(70 * 1.96 + 150 * 1.30 + 14 * 8.84), 'each component once: 137 + 195 + 124');
+  assert.ok(e.notes.includes('olive oil: counted once as its own item, for plain cooked white rice.'));
+  assert.ok(!e.notes.some((n) => /already|not added/.test(n)), 'no claim that the egg counted the rice’s oil');
+});
+
+test('regression: a known cooking-oil quantity for a fried food is used once; the generic fried reference is not stacked on it', () => {
+  const oil = (fat_for) => r17item({ name: 'olive oil', match: 'olive_oil', grams: 14, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role: 'cooking_fat', fat_for });
+  // The model gives the egg without the oil, as its rules require: 150 kcal/100 g (an assumed model value, not a reference).
+  const egg = r17item({ name: 'fried egg', match: 'fried_egg', grams: 70, grams_from_person: false, kcal_per_100g: 150, protein_per_100g: 13, carbs_per_100g: 1 });
+  const e = r17([egg, oil(['fried egg'])], { description: 'fried egg cooked in 14 g olive oil' });
+  assert.deepEqual(e.items.map((i) => [i.name, i.basis, i.kcal]), [['fried egg', 'model', 105], ['olive oil', 'fdc:171413', 124]], 'the stated 14 g once, egg without its frying fat (flagged)');
+  assert.ok(e.notes.some((n) => /^fried egg: the reference for fried egg already holds a typical amount of frying fat, so the model’s values for it without that fat are used, and the olive oil you stated is counted once/.test(n)));
+  // No usable link: the stated quantity is never dropped; the possible overlap is disclosed instead.
+  for (const extra of [oil([]), { ...oil(['something else']) }, { ...oil([]), fat_role: 'unclear' }, { ...oil([]), fat_role: undefined, fat_for: undefined }]) {
+    const u = r17([{ ...egg, kcal_per_100g: 196, protein_per_100g: 14 }, extra], { description: 'egg, 14 g olive oil' });
+    assert.deepEqual(u.items.map((i) => i.basis), ['fdc:173423', 'fdc:171413'], JSON.stringify(extra.fat_role));
+    assert.ok(u.notes.some((n) => /isn’t clear which food it was for\. If it was the frying fat of fried egg, a typical amount of that is already in its value/.test(n)));
+  }
 });

@@ -13,10 +13,10 @@
 // OpenAI's documented accounting schemes for an image of at most 512 px
 // (gpt-4o-mini at high detail) — and can be lowered by the operator
 // (GT_VISION_IMAGE_TOKENS_MAX) once the real figure is known.
-// Largest visible answer the schema allows (6 items with fat_role, 3
-// assumptions): about 660 tokens by pre-tokenisation (typical ~280);
+// Largest visible answer the schema allows (6 items with fat_role/fat_for, 3
+// assumptions): about 745 tokens by pre-tokenisation (typical ~290);
 // reasoning tokens come on top.
-export const SCHEMA_OUTPUT_TOKENS = 700;
+export const SCHEMA_OUTPUT_TOKENS = 750;
 
 export const MODEL_PROFILES = {
   'gpt-6.1-sol': {

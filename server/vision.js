@@ -48,8 +48,9 @@ export const ESTIMATE_SCHEMA = {
           protein_per_100g: { type: 'integer', minimum: 0, maximum: 90 },
           carbs_per_100g: { type: 'integer', minimum: 0, maximum: 100 },
           fat_role: { type: 'string', enum: ['not_fat', 'cooking_fat', 'added_after_cooking', 'unclear'] },
+          fat_for: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 40 } },
         },
-        required: ['name', 'match', 'count', 'grams', 'grams_from_person', 'kcal_per_100g', 'protein_per_100g', 'carbs_per_100g', 'fat_role'],
+        required: ['name', 'match', 'count', 'grams', 'grams_from_person', 'kcal_per_100g', 'protein_per_100g', 'carbs_per_100g', 'fat_role', 'fat_for'],
       },
     },
     added_fat_or_sauce_likely: { type: 'boolean' },
@@ -67,10 +68,11 @@ Use the photo and the notes together. The notes are better for things a photo ca
 Describe what is visible in "visible". Set "is_food" true if anything edible is shown or described.
 List each distinct food in "items" (at most 6). List sauces, dressings, sugar and drinks that the notes mention as their own items.
 Oil, butter or other fat: count it exactly once.
-- Fat added after cooking (drizzled, poured over, spread, dressing, "extra", "on top") is its own item with "fat_role" "added_after_cooking".
-- Fat used to cook a food ("fried in", "cooked in", "sautéed in"): if you list that food as prepared with it (e.g. "fried egg"), its values already include that fat, so do NOT list the fat again. If you list the food plain (e.g. "boiled white rice"), list the fat as its own item with "fat_role" "cooking_fat" and give the food's values without it.
-- If the notes don't make clear which it was, list the fat with "fat_role" "unclear".
-- Every other item has "fat_role" "not_fat".
+- If the notes don't mention a fat, don't list cooking fat separately: a prepared food (e.g. "fried egg") has values that include its usual cooking fat.
+- Fat the notes say was used to cook food ("fried in", "cooked in", "sautéed in"): list it as its own item with "fat_role" "cooking_fat", put the exact names of the items it cooked in "fat_for", and give those items' values WITHOUT that fat (e.g. for a fried egg, the egg itself).
+- Fat added after cooking (drizzled, poured over, spread, dressing, "extra", "on top"): its own item with "fat_role" "added_after_cooking"; "fat_for" names the food it went on.
+- If the notes mention a fat but not how it was used: "fat_role" "unclear", with "fat_for" naming the items if known.
+- Every other item has "fat_role" "not_fat" and an empty "fat_for".
 For each item:
 - "name": short name of the food as prepared.
 - "match": the matching entry from this list only if it is clearly that food prepared that way, otherwise "other": ${FOOD_KEYS.join(', ')}.
@@ -221,7 +223,28 @@ function allowance(amountSource, referenced) {
 }
 const UNIT_GRAMS = { g: 1, gram: 1, grams: 1, kg: 1000, kilogram: 1000, kilograms: 1000, oz: 28.35, ounce: 28.35, ounces: 28.35, lb: 453.6, lbs: 453.6, pound: 453.6, pounds: 453.6, ml: 1 };
 const WEIGHT_RE = /(\d+(?:[.,]\d+)?)\s*(g|grams?|kg|kilograms?|oz|ounces?|lbs?|pounds?|ml)\b/gi;
-const COUNT_RE = /\b(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|half)\b/i;
+const NUMBER_WORDS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+const COUNT_FILLER = new Set(['large', 'small', 'medium', 'big', 'whole', 'fried', 'boiled', 'scrambled', 'hard', 'soft', 'ripe', 'slice', 'slices', 'of', 'piece', 'pieces']);
+
+// The count the person stated FOR THIS ITEM: a number right before the item's
+// own name ("2 eggs", "a fried egg", "one slice of pizza"), allowing a few
+// size/preparation words between. A number that belongs to something else
+// ("1 tbsp oil", "200 g rice") never becomes this item's count.
+function statedCountFor(item, text) {
+  const nouns = new Set([item.name, ...(item.ref ? [item.ref.label, ...item.ref.names] : [])]
+    .flatMap((t) => normalizeName(t).split(' ')).filter((w) => w.length > 2 && !COUNT_FILLER.has(w) && !['with', 'and', 'the', 'cooked', 'plain'].includes(w)));
+  const toks = String(text || '').toLowerCase().match(/[a-z]+|\d+/g) || [];
+  for (let i = 0; i < toks.length; i++) {
+    const n = /^\d+$/.test(toks[i]) ? Number(toks[i]) : NUMBER_WORDS[toks[i]];
+    if (!n) continue;
+    for (let j = i + 1; j < Math.min(toks.length, i + 5); j++) {
+      const t = toks[j];
+      if (nouns.has(t) || nouns.has(t.replace(/e?s$/, '')) || nouns.has(`${t}s`)) return n;
+      if (!COUNT_FILLER.has(t)) break;
+    }
+  }
+  return null;
+}
 
 // Weights the person actually typed, in grams.
 function statedWeights(text) {
@@ -236,7 +259,6 @@ export function validateEstimate(raw, context = {}) {
   // Amounts can be stated in any of the person's notes.
   const said = NOTE_FIELDS.map((k) => context[k] || '').join(' ');
   const weights = statedWeights(said);
-  const saidCount = COUNT_RE.test(said);
   if (!raw || typeof raw !== 'object' || typeof raw.is_food !== 'boolean' || !Array.isArray(raw.items)) {
     throw new VisionError('malformed', 'The estimate came back unreadable. Enter the numbers yourself.');
   }
@@ -259,6 +281,7 @@ export function validateEstimate(raw, context = {}) {
       protein100: it.protein_per_100g,
       // Older outputs (and the local model before this schema) have no carbs.
       fatRole: ['not_fat', 'cooking_fat', 'added_after_cooking', 'unclear'].includes(it.fat_role) ? it.fat_role : null,
+      fatFor: Array.isArray(it.fat_for) ? it.fat_for.filter((n) => typeof n === 'string').slice(0, 6).map(normalizeName).filter(Boolean) : [],
       carbs100: typeof it.carbs_per_100g === 'number' && Number.isFinite(it.carbs_per_100g) && it.carbs_per_100g >= 0 && it.carbs_per_100g <= 100 ? it.carbs_per_100g : null,
     });
   }
@@ -293,7 +316,7 @@ export function validateEstimate(raw, context = {}) {
     ({ food: i.ref, rejected: i.rejected } = matchFood(i.match, i.name));
     const typed = weights.some((w) => Math.abs(w - i.grams) <= Math.max(2, w * 0.02));
     if (i.grams > 0 && typed) i.source = 'weight';
-    else if (i.count > 0 && saidCount && i.ref?.piece) {
+    else if (i.count > 0 && i.ref?.piece && statedCountFor(i, said) === i.count) {
       i.grams = i.count * i.ref.piece.g;
       i.source = 'count';
     } else i.source = i.fromPerson ? 'described' : 'photo';
@@ -317,29 +340,37 @@ export function validateEstimate(raw, context = {}) {
     }
     i.ref = null;
   }
-  // Fat is counted once. Fat used to cook a food whose values already include
-  // frying fat (a fried reference row, or an unreferenced item named as
-  // fried) is not added again; extra fat added after cooking always is. When
-  // it is unclear which it was, it is not added next to a fried food, and the
-  // person is told how to say so if it was extra. Older answers without
-  // fat_role treat a stated fat as unclear.
+  // Fat is counted once, for the food it belongs to. A fat the person stated
+  // (cooking_fat / unclear) is linked by fat_for to the items it cooked:
+  // - linked to a plain food (boiled rice): counted once as its own item;
+  // - linked to a food whose USDA row is the FRIED food (its values hold a
+  //   typical amount of frying fat, not the person's): that food uses the
+  //   model's own values without the fat (flagged), and the stated amount is
+  //   counted once as its own item;
+  // - no usable link: the stated amount is still counted (never dropped), and
+  //   if a fried food is on the plate the possible overlap is disclosed.
+  // Fat added after cooking is simply added. Older answers without fat_role
+  // treat a referenced fat as unclear and unlinked. Photo-only answers (no
+  // stated fat) are unchanged.
   const isFat = (i) => i.fatRole ? i.fatRole !== 'not_fat' : !!i.ref && FAT_KEYS.has(i.ref.key);
-  const friedAlready = items.filter((i) => !isFat(i) && (i.ref ? i.ref.includesCookingFat : /\b(fried|deep|sauteed|battered|tempura|crispy)\b/.test(normalizeName(i.name))));
-  if (friedAlready.length) {
-    const fried = friedAlready.map(label).join(' and ');
-    items = items.filter((i) => {
-      if (!isFat(i) || i.fatRole === 'added_after_cooking') return true;
-      if (i.fatRole === 'cooking_fat') {
-        notes.push(`${label(i)}: used for cooking, and the values for ${fried} already include frying fat, so it was not added again. If more was added after cooking, say so (e.g. \u201cplus 1 tbsp oil drizzled on top\u201d) and estimate again.`);
-      } else {
-        notes.push(`${label(i)}: not added, because it isn\u2019t clear whether it was the frying fat already counted in ${fried} or extra. If it was added after cooking, say so (e.g. \u201c1 tbsp oil drizzled on top\u201d) and estimate again.`);
+  const friedRef = (i) => !!i.ref?.includesCookingFat;
+  const friedByName = (i) => !i.ref && /\b(fried|deep|sauteed|battered|tempura|crispy)\b/.test(normalizeName(i.name));
+  const foods = items.filter((i) => !isFat(i));
+  for (const f of items.filter(isFat)) {
+    if (f.fatRole === 'added_after_cooking') continue;
+    const linked = foods.filter((i) => (f.fatFor || []).includes(normalizeName(i.name)));
+    if (linked.length) {
+      for (const t of linked.filter(friedRef)) {
+        notes.push(`${label(t)}: the reference for ${t.ref.label} already holds a typical amount of frying fat, so the model\u2019s values for it without that fat are used, and the ${label(f)} you stated is counted once as its own item.`);
+        t.ref = null;
       }
-      return false;
-    });
-  }
-  for (const i of items) {
-    if (isFat(i) && i.fatRole === 'cooking_fat') notes.push(`${label(i)}: cooking fat counted once, as its own item; the other values are without it.`);
-    if (isFat(i) && i.fatRole !== 'cooking_fat' && i.fatRole !== 'added_after_cooking') notes.push(`${label(i)}: counted as its own item; correct it if it was already part of another item.`);
+      notes.push(`${label(f)}: counted once as its own item, for ${linked.map(label).join(' and ')}.`);
+    } else {
+      const fried = foods.filter((i) => friedRef(i) || friedByName(i));
+      notes.push(fried.length
+        ? `${label(f)}: counted as its own item, but it isn\u2019t clear which food it was for. If it was the frying fat of ${fried.map(label).join(' and ')}, a typical amount of that is already in its value \u2014 lower or remove this item, or say which food it cooked and estimate again.`
+        : `${label(f)}: counted once as its own item; correct it if it was already part of another item.`);
+    }
   }
   const unsized = items.filter((i) => i.grams === 0);
   items = items.filter((i) => i.grams > 0);

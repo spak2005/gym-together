@@ -65,7 +65,7 @@ Photo capture is unchanged: explicit tap only, camera-first Log screen.
 ## How the estimate is computed (`validateEstimate`, method `itemized-v3`)
 
 **The model's role:** it lists up to 6 foods with amounts, its own per-100 g
-energy, protein and carbohydrate, and a `fat_role` per item. It also gives up
+energy, protein and carbohydrate, and a `fat_role` and `fat_for` per item. It also gives up
 to 3 uncertainty statements.
 
 **USDA FoodData Central (SR Legacy) references come first, but only for the
@@ -89,22 +89,33 @@ same food** (`matchFood` in `server/foods.js`, repaired in round 17):
   honey 169640) match only by exact name, so "butter chicken" is never
   butter.
 
-**Fat is counted once** (repaired in round 17). The model gives each item a
-`fat_role`, and the server enforces it:
+**Fat is counted once, for the food it belongs to** (round 17, corrected in
+round 18). Each item carries a `fat_role`, and a stated fat also carries
+`fat_for`, the names of the items it was used for. The server enforces:
 
-| `fat_role` | Meaning | What the server does |
-|---|---|---|
-| `added_after_cooking` | drizzled, poured over, spread, dressing, "extra", "on top" | always added as its own item |
-| `cooking_fat` | "fried in", "cooked in", "sautéed in" | counted **once**. If another item is already a fried food (a USDA row whose values include frying fat: fried egg, restaurant fries, fried plantain, or an unreferenced item named fried/deep-fried/sautéed/battered/crispy), it is **not added again**, with a note saying so and how to state extra oil. With a plain food (e.g. boiled rice) it stays as its own item, the food's values are without it, and a note says so. |
-| `unclear` (or missing in older answers) | not clear which | next to a fried food it is **not added**, and a note asks the person to say if it was added after cooking. Otherwise it is counted as its own item with a note to correct it if it was already part of another item. |
+| Stated fat | What the server does |
+|---|---|
+| `added_after_cooking` (drizzled, poured over, spread, dressing, "extra", "on top") | always added as its own item |
+| `cooking_fat` or `unclear`, linked by `fat_for` to a **plain** food (e.g. boiled rice) | counted **once** as its own item, with a note naming the food |
+| `cooking_fat` or `unclear`, linked to a food whose USDA row is the **fried** food (fried egg, restaurant fries, fried plantain) | that row holds a *typical* amount of frying fat, not the person's stated amount. The food therefore uses the model's own values **without** the fat (tagged model estimate, with a note), and the stated quantity is counted **once** as its own item |
+| no usable link (empty or unknown `fat_for`, or an older answer without `fat_role`) | the stated quantity is still **counted**, never dropped. If a fried food is on the plate, a note says a typical amount of its frying fat is already in that value and asks the person to lower or remove the oil, or say which food it cooked |
 
-The rules the model receives say the same.
+- A fat is never removed because some **other** food on the plate is fried.
+  For example, 150 g rice cooked with 14 g olive oil beside a fried egg
+  counts the egg (fried reference), the rice and the 14 g oil each once.
+- The rules the model receives say the same. Without stated fat, a prepared
+  food's values include its usual cooking fat. With stated cooking fat, the
+  fat is its own item and the cooked food's values exclude it.
+- **Photo only**, with no text: fried foods use their fried references,
+  unchanged.
+- **The +124 kcal example** (14 g × 884 kcal/100 g) is for explicitly
+  **extra** oil added after cooking.
+- **Counts are item-specific** (round 18). "Your count × USDA portion" is
+  used only when the notes state a number right before **that item's own
+  name** ("2 eggs", "a fried egg", "one slice of pizza") and it equals the
+  model's count. A number belonging to something else ("1 tbsp oil", "200 g
+  rice") never turns a photo-sized egg into a person-stated count.
 
-- **Photo only**, with no text: fried foods are estimated from their fried
-  references as before.
-- **The +124 kcal example** (14 g × 884 kcal/100 g) is valid only for
-  explicitly **extra** oil added after cooking. Oil a fried food was cooked
-  in is already in its reference values.
 - **Gaps are said, not hidden.**
   - An energy-dense item without an amount gets a question.
   - A small low-energy item without one is listed as "Not counted".
@@ -181,15 +192,15 @@ declined or incomplete, counted, not retried.
 sending:
 
 ```
-input bound = UTF-8 bytes(system prompt 3,187 + strict schema 1,398 + notes) + image bound + 200
+input bound = UTF-8 bytes(system prompt 3,362 + strict schema 1,461 + notes) + image bound + 200
 reservation = input bound × $2/M + 1,600 output tokens (reasoning included) × $10/M
 ```
 
 | | reservation |
 |---|---|
-| Photo only | **$0.0427** |
-| Rice + 28 g olive oil stirred in after cooking | $0.0430 |
-| Absolute worst | $0.0541 |
+| Photo only | **$0.0432** |
+| Rice + 28 g olive oil stirred in after cooking | $0.0434 |
+| Absolute worst | $0.0546 |
 
 The image bound stays at the conservative **8,500 tokens**; no lower,
 unverified bound is used. Usage is settled from the reported tokens.
@@ -209,8 +220,8 @@ sets capacity. Estimates per day for **everyone together**:
 | $0.03 | 2 |
 
 **Output cap 1,600.** Reasoning and the JSON answer share it. The schema's
-largest possible visible answer is about 660 tokens (typically about 280),
-leaving about 900 to 1,300 tokens for low-effort reasoning. Whether that is
+largest possible visible answer is about 745 tokens (typically about 290),
+leaving about 850 to 1,300 tokens for low-effort reasoning. Whether that is
 enough is **unverified**. An answer that runs out ends as "incomplete"
 (billed); it is never turned into a fake result.
 
@@ -240,7 +251,7 @@ GT_VISION_PER_USER_DAILY=10
 The startup journal line reads, filled in: `hosted provider gpt-6.1-sol: key
 from dotenv (OPENAI_API_KEY), app budget $0.1/day, 10 estimates/person/day;
 $2/$10 per 1M, reasoning low, output cap 1600, image bound 8500 tokens,
-photo-only worst case $0.0427`.
+photo-only worst case $0.0432`.
 
 ## Bounded synthetic verification
 
@@ -254,7 +265,7 @@ with its own harness, counted in the production shared daily budget.
 - If that check is also held to the $0.05 synthetic total **at reservation
   value**, only one request fits.
 - A second request fits only if the first one's **actual** cost is at most
-  about $0.007. This is a real constraint, stated here rather than worked
+  about $0.0066. This is a real constraint, stated here rather than worked
   around.
 
 **`test/live/photo-text-eval.js`** (direct adapter, optional):
@@ -337,10 +348,12 @@ with its own harness, counted in the production shared daily budget.
   snapshot name) until the coordinator's check.
 - **Capacity:** the $0.10/day cap allows only a few estimates per day for
   everyone. The $0.05 synthetic authority may allow only one real request.
-- **Fat roles:** they depend on the model following the rules. The server
-  catches the double count only when a fried reference or a fried name is
-  present. A model listing frying oil next to an item it calls simply
-  "chicken" would still count the oil; the card shows it as its own item, so
-  the person can remove it.
+- **Fat links:** `fat_role` and `fat_for` depend on the model following the
+  rules. In particular, when it links oil to a fried food, it must give that
+  food's values without the oil. The server cannot verify this; it flags such
+  items as model estimates.
+  - When the link is missing, the stated oil is kept and any overlap with a
+    fried food on the plate is disclosed, not resolved.
+  - The amounts are not ground truth.
 - **Accuracy:** estimates remain approximate, and the person's correction is
   final.

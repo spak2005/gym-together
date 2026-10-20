@@ -280,30 +280,37 @@ test('release budget: at $0.10/day the daily total, not the 10-per-person count,
   }
 });
 
-test('cooking oil is counted once: not again on top of fried references; extra oil after cooking is added; unclear is disclosed, not guessed', async () => {
+test('fat is counted once for its own food: mixed plate keeps the rice’s cooking oil beside a fried egg; oil for the egg replaces its fried reference; extra oil adds; unlinked oil kept and disclosed', async () => {
   const fake = fakeModel();
   const app = await boot(fake);
+  const answer = (items) => () => new Response(JSON.stringify({ model: MODEL, usage, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+    visible: 'a plate', is_food: true, added_fat_or_sauce_likely: false, assumptions: [], items }) } }] }), { status: 200 });
+  const item = (o) => ({ count: 0, grams_from_person: true, carbs_per_100g: 0, fat_role: 'not_fat', fat_for: [], ...o });
+  const egg = item({ name: 'fried egg', match: 'fried_egg', grams: 70, grams_from_person: false, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1 });
+  const rice = item({ name: 'plain cooked white rice', match: 'white_rice', grams: 150, kcal_per_100g: 130, protein_per_100g: 3, carbs_per_100g: 28 });
+  const oil = (o) => item({ name: 'olive oil', match: 'olive_oil', grams: 14, kcal_per_100g: 884, protein_per_100g: 0, ...o });
   try {
     const c = await signUp(app.srv.origin, 'ptoil');
     const d = await draft(c);
-    const plain = await estimate(c, d.id, {});
-    const cooked = await estimate(c, d.id, { description: 'Fried egg and fries, fried in about 1 tbsp of sunflower oil.' });
-    assert.equal(cooked.estimate.kcal, plain.estimate.kcal, 'frying oil already in the USDA fried-egg / restaurant-fries values');
-    assert.ok(!cooked.estimate.items.some((i) => i.name === 'sunflower oil'));
-    assert.ok(cooked.estimate.notes.some((n) => /used for cooking, and the values for fried egg and french fries already include frying fat, so it was not added again/.test(n)));
-    const unclear = await estimate(c, d.id, { description: 'Fried egg and fries, 1 tbsp sunflower oil.' });
-    assert.equal(unclear.estimate.kcal, plain.estimate.kcal);
-    assert.ok(unclear.estimate.notes.some((n) => /isn’t clear whether it was the frying fat already counted/.test(n)));
-    const extra = await estimate(c, d.id, { description: 'Fried egg and fries, plus 1 tbsp sunflower oil drizzled on top after cooking.' });
-    assert.equal(extra.estimate.kcal - plain.estimate.kcal, 124, 'only explicitly extra oil adds 14 g × 884 kcal/100 g');
-    // Plain rice with the oil it was cooked in: the oil is counted once, as its own item.
-    fake.reply = () => new Response(JSON.stringify({ model: MODEL, usage, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
-      visible: 'a bowl of rice', is_food: true, added_fat_or_sauce_likely: false, assumptions: [],
-      items: [{ name: 'boiled white rice', match: 'white_rice', count: 0, grams: 200, grams_from_person: true, kcal_per_100g: 130, protein_per_100g: 3, carbs_per_100g: 28, fat_role: 'not_fat' },
-        { name: 'olive oil', match: 'olive_oil', count: 0, grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role: 'cooking_fat' }] }) } }] }), { status: 200 });
-    const rice = await estimate(c, d.id, { description: '200 g white rice cooked in 1 tbsp olive oil' });
-    assert.deepEqual([rice.estimate.kcal, rice.estimate.items.map((i) => i.basis)], [384, ['fdc:168878', 'fdc:171413']]);
-    assert.ok(rice.estimate.notes.some((n) => /cooking fat counted once, as its own item/.test(n)));
+    // Coordinator's mixed plate: the rice's 14 g oil is not dropped because an unrelated egg is fried.
+    fake.reply = answer([egg, rice, oil({ fat_role: 'cooking_fat', fat_for: ['plain cooked white rice'] })]);
+    const mixed = await estimate(c, d.id, { description: '150 g plain rice cooked with 14 g olive oil, beside a fried egg' });
+    assert.deepEqual(mixed.estimate.items.map((i) => [i.name, i.basis, i.kcal]), [['fried egg', 'fdc:173423', 137], ['plain cooked white rice', 'fdc:168878', 195], ['olive oil', 'fdc:171413', 124]]);
+    assert.equal(mixed.estimate.kcal, 456);
+    // Oil stated for the egg itself: the egg's values without fat (model, flagged) + the stated 14 g once.
+    fake.reply = answer([{ ...egg, kcal_per_100g: 150, protein_per_100g: 13 }, oil({ fat_role: 'cooking_fat', fat_for: ['fried egg'] })]);
+    const own = await estimate(c, d.id, { description: 'egg fried in 14 g olive oil' });
+    assert.deepEqual(own.estimate.items.map((i) => [i.name, i.basis, i.kcal]), [['fried egg', 'model', 105], ['olive oil', 'fdc:171413', 124]]);
+    assert.ok(own.estimate.notes.some((n) => /already holds a typical amount of frying fat/.test(n)));
+    // Unknown link: the stated quantity is kept and the overlap disclosed, never silently dropped.
+    fake.reply = answer([egg, oil({ fat_role: 'unclear' })]);
+    const unclear = await estimate(c, d.id, { description: 'egg, 14 g olive oil' });
+    assert.deepEqual(unclear.estimate.items.map((i) => i.name), ['fried egg', 'olive oil']);
+    assert.ok(unclear.estimate.notes.some((n) => /isn’t clear which food it was for/.test(n)));
+    // Release example: plain rice + 28 g olive oil stirred in after cooking — counted once from the reference.
+    fake.reply = answer([{ ...rice, grams: 200, name: 'plain boiled white rice' }, oil({ grams: 28, fat_role: 'added_after_cooking', fat_for: ['plain boiled white rice'] })]);
+    const release = await estimate(c, d.id, { description: 'Plain boiled white rice with about 2 tbsp (28 g) of olive oil stirred in after cooking.' });
+    assert.equal(release.estimate.kcal, Math.round(200 * 1.3 + 28 * 8.84), '260 + 248');
   } finally {
     await app.close();
   }
