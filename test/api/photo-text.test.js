@@ -23,8 +23,10 @@ const rid = () => crypto.randomBytes(9).toString('base64url');
 const photo = await sharp({ create: { width: 800, height: 600, channels: 3, background: '#c89050' } }).jpeg().toBuffer();
 const usage = { prompt_tokens: 2400, completion_tokens: 900, completion_tokens_details: { reasoning_tokens: 600 } };
 
-// A fake model that, like the real one, uses the notes: an oil mentioned in
-// the description becomes its own item. `hold` makes calls wait until released.
+// A fake model that, like the real one is asked to, uses the notes: an oil
+// mentioned in the description becomes its own item with a fat_role taken
+// from the wording (after cooking / used for cooking / unclear). `hold`
+// makes calls wait until released.
 function fakeModel() {
   const calls = [];
   const fn = async (url, init) => {
@@ -42,10 +44,12 @@ function fakeModel() {
     if (fn.reply) return fn.reply(notes);
     const stated = !!notes.description;
     const items = [
-      { name: 'fried egg', match: 'fried_egg', count: 1, grams: 46, grams_from_person: stated, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1 },
-      { name: 'french fries', match: 'french_fries', count: 0, grams: 120, grams_from_person: stated, kcal_per_100g: 312, protein_per_100g: 3, carbs_per_100g: 41 },
+      { name: 'fried egg', match: 'fried_egg', count: 1, grams: 46, grams_from_person: stated, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1, fat_role: 'not_fat' },
+      { name: 'french fries', match: 'french_fries', count: 0, grams: 120, grams_from_person: stated, kcal_per_100g: 312, protein_per_100g: 3, carbs_per_100g: 41, fat_role: 'not_fat' },
     ];
-    if (/oil/i.test(notes.description || '')) items.push({ name: 'sunflower oil', match: 'cooking_oil', count: 0, grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0 });
+    const d = notes.description || '';
+    const role = /after cooking|drizzl|on top|extra/i.test(d) ? 'added_after_cooking' : /fried in|cooked in|saut/i.test(d) ? 'cooking_fat' : 'unclear';
+    if (/oil/i.test(d)) items.push({ name: 'sunflower oil', match: 'cooking_oil', count: 0, grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role: role });
     const content = { visible: 'a fried egg with fries', is_food: true, added_fat_or_sauce_likely: !/oil/i.test(notes.description || ''),
       items, assumptions: stated ? ['amounts taken from your description'] : ['portion judged from the plate'] };
     return new Response(JSON.stringify({ model: fn.model || MODEL, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }], usage }), { status: 200 });
@@ -97,12 +101,13 @@ test('photo only still works; adding a description changes the result; the estim
     assert.equal(plain.estimate.model, MODEL);
     assert.deepEqual(plain.estimate.basedOn, { description: '', portion: '', preparation: '', ingredients: '', answer: '' });
 
-    const desc = 'Fried egg and fries, fried in about 1 tbsp of sunflower oil.';
+    // Explicitly EXTRA oil, added after cooking: adding it on top of the fried references is not a double count.
+    const desc = 'Fried egg and fries, plus about 1 tbsp of sunflower oil drizzled on top after cooking.';
     const withText = await estimate(c, d.id, { description: desc });
     assert.equal(fake.calls[1].notes.description, desc);
     assert.equal(withText.estimate.basedOn.description, desc);
     const oil = withText.estimate.items.find((i) => i.name === 'sunflower oil');
-    assert.deepEqual([oil.basis, oil.grams, oil.kcal], ['fdc:172336', 14, 124], 'stated oil counted from the USDA oil row');
+    assert.deepEqual([oil.basis, oil.grams, oil.kcal], ['fdc:172336', 14, 124], 'extra oil counted from the USDA oil row');
     assert.ok(withText.estimate.kcal > plain.estimate.kcal, `${withText.estimate.kcal} > ${plain.estimate.kcal}`);
     assert.deepEqual(withText.estimate.uncertainties, ['amounts taken from your description']);
     assert.deepEqual(withText.estimate.meta.notesUsed, ['description']);
@@ -197,15 +202,15 @@ test('re-estimating with changed notes while one runs: the old run is cancelled 
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(fake.calls.length, 1);
     // Changed notes: the first run is aborted and a new one starts for the new text.
-    assert.equal((await c.post(`/api/drafts/${d.id}/estimate`, { async: true, description: 'egg and fries in 1 tbsp oil' })).status, 202);
+    assert.equal((await c.post(`/api/drafts/${d.id}/estimate`, { async: true, description: 'egg and fries plus 1 tbsp oil drizzled on top' })).status, 202);
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(fake.calls.length, 2);
-    assert.equal(fake.calls[1].notes.description, 'egg and fries in 1 tbsp oil');
+    assert.equal(fake.calls[1].notes.description, 'egg and fries plus 1 tbsp oil drizzled on top');
     assert.equal((await c.get(`/api/drafts/${d.id}`)).body.draft.estimateStatus, 'pending');
     fake.hold = false;
     fake.release();
     const done = await settle(c, d.id);
-    assert.equal(done.estimate.basedOn.description, 'egg and fries in 1 tbsp oil');
+    assert.equal(done.estimate.basedOn.description, 'egg and fries plus 1 tbsp oil drizzled on top');
     assert.ok(done.estimate.items.some((i) => i.name === 'sunflower oil'));
     // The cancelled first request was sent, so it stays counted; nothing was released silently.
     const rows = app.db.prepare('SELECT status FROM vision_spend ORDER BY id').all().map((r) => r.status);
@@ -264,12 +269,62 @@ test('release budget: at $0.10/day the daily total, not the 10-per-person count,
     const c = await signUp(app.srv.origin, 'ptbudget');
     const outcomes = [];
     for (let i = 0; i < 6; i++) outcomes.push((await estimate(c, (await draft(c)).id, {})).estimateStatus);
-    // Each answer costs 2400 × $2/M + 900 × $10/M = $0.0138; each start must also fit a ~$0.045 worst case.
-    assert.deepEqual(outcomes, ['ok', 'ok', 'ok', 'ok', 'failed', 'failed']);
-    assert.equal(fake.calls.length, 4);
-    assert.equal((await c.get('/api/me')).body.vision.estimatesLeftToday, 6, 'per-person count untouched by refusals');
+    // Each answer costs 2400 × $2/M + 900 × $10/M = $0.0138; each start must also fit its own ~$0.043 worst case.
+    assert.deepEqual(outcomes, ['ok', 'ok', 'ok', 'ok', 'ok', 'failed']);
+    assert.equal(fake.calls.length, 5);
+    assert.equal((await c.get('/api/me')).body.vision.estimatesLeftToday, 5, 'per-person count untouched by refusals');
     const spent = app.db.prepare("SELECT SUM(COALESCE(actual_micro, reserved_micro)) AS m FROM vision_spend WHERE status != 'released'").get().m;
-    assert.equal(spent, 4 * 13_800);
+    assert.equal(spent, 5 * 13_800);
+  } finally {
+    await app.close();
+  }
+});
+
+test('cooking oil is counted once: not again on top of fried references; extra oil after cooking is added; unclear is disclosed, not guessed', async () => {
+  const fake = fakeModel();
+  const app = await boot(fake);
+  try {
+    const c = await signUp(app.srv.origin, 'ptoil');
+    const d = await draft(c);
+    const plain = await estimate(c, d.id, {});
+    const cooked = await estimate(c, d.id, { description: 'Fried egg and fries, fried in about 1 tbsp of sunflower oil.' });
+    assert.equal(cooked.estimate.kcal, plain.estimate.kcal, 'frying oil already in the USDA fried-egg / restaurant-fries values');
+    assert.ok(!cooked.estimate.items.some((i) => i.name === 'sunflower oil'));
+    assert.ok(cooked.estimate.notes.some((n) => /used for cooking, and the values for fried egg and french fries already include frying fat, so it was not added again/.test(n)));
+    const unclear = await estimate(c, d.id, { description: 'Fried egg and fries, 1 tbsp sunflower oil.' });
+    assert.equal(unclear.estimate.kcal, plain.estimate.kcal);
+    assert.ok(unclear.estimate.notes.some((n) => /isn’t clear whether it was the frying fat already counted/.test(n)));
+    const extra = await estimate(c, d.id, { description: 'Fried egg and fries, plus 1 tbsp sunflower oil drizzled on top after cooking.' });
+    assert.equal(extra.estimate.kcal - plain.estimate.kcal, 124, 'only explicitly extra oil adds 14 g × 884 kcal/100 g');
+    // Plain rice with the oil it was cooked in: the oil is counted once, as its own item.
+    fake.reply = () => new Response(JSON.stringify({ model: MODEL, usage, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      visible: 'a bowl of rice', is_food: true, added_fat_or_sauce_likely: false, assumptions: [],
+      items: [{ name: 'boiled white rice', match: 'white_rice', count: 0, grams: 200, grams_from_person: true, kcal_per_100g: 130, protein_per_100g: 3, carbs_per_100g: 28, fat_role: 'not_fat' },
+        { name: 'olive oil', match: 'olive_oil', count: 0, grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role: 'cooking_fat' }] }) } }] }), { status: 200 });
+    const rice = await estimate(c, d.id, { description: '200 g white rice cooked in 1 tbsp olive oil' });
+    assert.deepEqual([rice.estimate.kcal, rice.estimate.items.map((i) => i.basis)], [384, ['fdc:168878', 'fdc:171413']]);
+    assert.ok(rice.estimate.notes.some((n) => /cooking fat counted once, as its own item/.test(n)));
+  } finally {
+    await app.close();
+  }
+});
+
+test('recipes never borrow a plain reference they share a word with (jollof rice, rice with chicken): model estimate, disclosed', async () => {
+  const fake = fakeModel();
+  const app = await boot(fake);
+  try {
+    const c = await signUp(app.srv.origin, 'ptrecipe');
+    const d = await draft(c);
+    fake.reply = () => new Response(JSON.stringify({ model: MODEL, usage, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      visible: 'jollof rice and rice with chicken', is_food: true, added_fat_or_sauce_likely: true, assumptions: ['oil in the jollof base not visible'],
+      items: [{ name: 'jollof rice', match: 'white_rice', count: 0, grams: 250, grams_from_person: true, kcal_per_100g: 180, protein_per_100g: 3, carbs_per_100g: 30, fat_role: 'not_fat' },
+        { name: 'rice with chicken', match: 'white_rice', count: 0, grams: 300, grams_from_person: true, kcal_per_100g: 170, protein_per_100g: 9, carbs_per_100g: 22, fat_role: 'not_fat' }] }) } }] }), { status: 200 });
+    const r = await estimate(c, d.id, { description: '250 g jollof rice and 300 g rice with chicken' });
+    assert.equal(r.estimateStatus, 'ok');
+    assert.deepEqual(r.estimate.items.map((i) => [i.name, i.basis, i.kcal]), [['jollof rice', 'model', 450], ['rice with chicken', 'model', 510]],
+      'never 325 / 390 kcal from plain cooked white rice (130 kcal/100 g)');
+    assert.ok(r.estimate.notes.some((n) => /jollof rice: the reference for plain white rice, cooked was not used \(jollof makes it a different dish\)/.test(n)));
+    assert.ok(r.estimate.notes.some((n) => /rice with chicken: the reference for plain white rice, cooked was not used \(chicken makes it a different dish\)/.test(n)));
   } finally {
     await app.close();
   }

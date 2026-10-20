@@ -50,6 +50,6 @@ test('hosted-vision env template: off, sources cleanly, release model gpt-6.1-so
   const env = Object.fromEntries(text.split('\n').filter((l) => /^GT_/.test(l)).map((l) => l.split(/=(.*)/s).slice(0, 2)).map(([k, v]) => [k, v.replace(/^'|'$/g, '')]));
   const v = loadConfig({ ...env, GT_VISION_PROVIDER: 'openai' }).vision;
   assert.deepEqual([v.model, v.timeoutMs, v.dailyBudgetUsd, v.perUserDaily, v.apiKeyEnv, v.apiKeyFile, v.apiKeyDotenv], ['gpt-6.1-sol', 45000, 0.1, 10, 'OPENAI_API_KEY', '', '/home/ubuntu/.openclaw/.env']);
-  assert.deepEqual(resolveHostedModel(v), { model: 'gpt-6.1-sol', priceInputPerM: 2, priceOutputPerM: 10, temperature: null, reasoningEffort: 'low', maxOutputTokens: 2000, imageTokensMax: 8500 });
+  assert.deepEqual(resolveHostedModel(v), { model: 'gpt-6.1-sol', priceInputPerM: 2, priceOutputPerM: 10, temperature: null, reasoningEffort: 'low', maxOutputTokens: 1600, imageTokensMax: 8500 });
   assert.equal(loadConfig(env).vision.provider !== 'openai', true, 'template alone leaves the hosted provider off');
 });

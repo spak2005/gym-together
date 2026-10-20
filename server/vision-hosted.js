@@ -154,9 +154,14 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
 
   // No tools, no retries, store:false. Sampling parameters only where the
   // model supports them; reasoning effort only for reasoning models.
+  // service_tier "default" pins standard processing and standard prices
+  // (the $2/$10 the budget uses). Omitted, it would be "auto" and follow the
+  // project's settings, which could select a premium tier the budget does
+  // not price. A per-request field, not an account setting.
   function requestBody(context, image) {
     const body = {
       model: v.model,
+      service_tier: 'default',
       max_completion_tokens: r.maxOutputTokens,
       store: false,
       response_format: { type: 'json_schema', json_schema: { name: 'meal_estimate', strict: true, schema } },
@@ -285,6 +290,8 @@ export function createHostedVision(config, { fetchImpl = fetch, clock = Date.now
       model: body.model, // the identity actually reported by the provider
       meta: {
         requestedModel: v.model,
+        requestedServiceTier: 'default',
+        serviceTier: typeof body.service_tier === 'string' ? body.service_tier : null, // as reported by the provider
         reasoningEffort: r.reasoningEffort,
         usage: { promptTokens: u.prompt_tokens ?? null, completionTokens: u.completion_tokens ?? null, reasoningTokens: u.completion_tokens_details?.reasoning_tokens ?? null },
         notesUsed: NOTE_FIELDS.filter((k) => context?.[k]),

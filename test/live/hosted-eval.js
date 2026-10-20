@@ -30,8 +30,9 @@ import { signUp, startServer } from '../helpers.js';
 import { CASES, reference } from './vision-eval.js';
 import { loadConfig } from '../../server/config.js';
 import { openDatabase } from '../../server/db.js';
-import { hostedBudget, worstCaseMicro } from '../../server/app.js';
-import { createVision } from '../../server/vision.js';
+import { hostedBudget } from '../../server/app.js';
+import { contextText, createVision } from '../../server/vision.js';
+import { reservationMicro } from '../../server/vision-hosted.js';
 import { processPhoto } from '../../server/photos.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -105,8 +106,11 @@ function writeSummary(dir, summary) {
 
 // Direct-adapter mode. fetchImpl is injectable for offline tests only; the
 // real run uses Node's fetch (and so the environment's egress path).
-// `plan` items are { key, description? } (public fixture name + optional
-// food notes); `limits` are this harness's own totals across runs.
+// `plan` items are { key, context? } (public fixture name + the exact notes
+// to send). With `context`, exactly those notes are sent (`{}` = a genuine
+// photo-only request: no description, amount or other notes). Without it,
+// the earlier evaluations' default applies (the case's stated portion).
+// `limits` are this harness's own totals across runs.
 export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbFile = LEDGER, fetchImpl = fetch, log = console.log,
   plan = PLAN.map((key) => ({ key })), limits = { maxRequests: MAX_REQUESTS, maxUsd: MAX_USD }, model, mode = 'direct-adapter' } = {}) {
   const config = loadConfig({ ...evalEnv(keyEnv, env, limits, model), GT_RUNTIME_DIR: path.join(dir, 'unused-runtime') });
@@ -146,21 +150,23 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
   try {
     const vision = createVision(config, { budget: hostedBudget(db, v), fetchImpl: observed });
     resolved = vision.model;
-    const reserve = worstCaseMicro(v);
-    for (const { key, description = '' } of plan) {
+    for (const { key, context } of plan) {
+      const cs = CASES.find((x) => x.key === key);
+      const ctx = { description: '', portion: '', preparation: '', ingredients: '', answer: '', ...(context ?? { portion: cs.portion }) };
+      // This request's own worst case, exactly as the app reserves it.
+      const reserve = reservationMicro(resolved, contextText(ctx));
       const room = allowance(db, reserve, limits);
       if (!room.ok) {
-        stopped = `limit reached: ${room.attempts}/${limits.maxRequests} requests, $${(room.micro / 1e6).toFixed(6)} of $${limits.maxUsd} counted`;
+        stopped = `limit reached: ${room.attempts}/${limits.maxRequests} requests, $${(room.micro / 1e6).toFixed(6)} of $${limits.maxUsd} counted; the next needs up to $${(reserve / 1e6).toFixed(6)}`;
         break;
       }
-      const cs = CASES.find((x) => x.key === key);
       const { data } = await processPhoto(fs.readFileSync(path.join(dir, `${key}.jpg`))); // same re-encode as an upload
       obs = {};
       const t0 = performance.now();
       let est = null;
       let error = null;
       try {
-        est = await vision.estimate({ jpeg: data, context: { description, portion: cs.portion, preparation: '', ingredients: '', answer: '' }, userId: EVAL_USER });
+        est = await vision.estimate({ jpeg: data, context: ctx, userId: EVAL_USER });
       } catch (err) {
         error = err.code ? { code: err.code, message: err.message } : safeError(err);
       }
@@ -169,10 +175,10 @@ export async function runDirect({ keyEnv, env = process.env, dir = FIXTURES, dbF
       const spend = db.prepare('SELECT status, reserved_micro, actual_micro FROM vision_spend ORDER BY id DESC LIMIT 1').get();
       const ref = reference(cs);
       const row = {
-        case: key, description: description || null, portion: cs.portion, adapterMs, ...obs, error,
+        case: key, notes: Object.fromEntries(Object.entries(ctx).filter(([, x]) => x)), adapterMs, ...obs, error,
         estimateStatus: est?.status ?? null, kcal: est?.kcal ?? null, kcalLow: est?.kcalLow ?? null, kcalHigh: est?.kcalHigh ?? null,
         proteinG: est?.proteinG ?? null, carbsG: est?.carbsG ?? null, question: est?.question ?? null, model: est?.model ?? null,
-        uncertainties: est?.uncertainties ?? null,
+        uncertainties: est?.uncertainties ?? null, serviceTier: est?.meta?.serviceTier ?? null,
         items: (est?.items || []).map((i) => ({ name: i.name, grams: i.grams, basis: i.basis, gramsFrom: i.gramsFrom, kcal: i.kcal, carbsG: i.carbsG })),
         reference: ref, grade: grade(est, ref), spend: spend ? { ...spend } : null,
       };
@@ -219,15 +225,16 @@ export async function runApi({ keyEnv, env = process.env, dir = FIXTURES, dbFile
       stopped = `local loopback HTTP unavailable (app port ${srv.port}); no request was sent to the provider. Use --direct. ${JSON.stringify(safeError(err))}`;
       return;
     }
-    const reserve = worstCaseMicro(srv.config.vision);
     const c = await signUp(srv.origin, `he${process.pid % 100000}`);
     for (const key of PLAN) {
+      const cs = CASES.find((x) => x.key === key);
+      // This request's own worst case, exactly as the app reserves it.
+      const reserve = reservationMicro(srv.app.ctx.vision.model, contextText({ portion: cs.portion }));
       const room = allowance(db, reserve);
       if (!room.ok) {
-        stopped = `limit reached: ${room.attempts}/${MAX_REQUESTS} requests, $${(room.micro / 1e6).toFixed(6)} of $${MAX_USD} counted`;
+        stopped = `limit reached: ${room.attempts}/${MAX_REQUESTS} requests, $${(room.micro / 1e6).toFixed(6)} of $${MAX_USD} counted; the next needs up to $${(reserve / 1e6).toFixed(6)}`;
         break;
       }
-      const cs = CASES.find((x) => x.key === key);
       const f = new FormData();
       f.append('photo', new Blob([fs.readFileSync(path.join(dir, `${key}.jpg`))], { type: 'image/jpeg' }), 'p.jpg');
       const d = await c.req('POST', '/api/drafts', f);

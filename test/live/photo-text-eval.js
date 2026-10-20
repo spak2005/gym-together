@@ -6,13 +6,17 @@
 // operator-managed dotenv file named in GT_VISION_API_KEY_DOTENV. This script
 // never reads, prints or stores the key.
 //
-// Plan (PUBLIC Wikimedia Commons fixture only): the same mixed plate twice,
-// photo only, then with a food description stating the frying oil — so the
-// effect of the text on the result is visible.
-// Limits: at most 2 requests IN TOTAL across runs in its own ledger
-// (runtime/test/vision-eval/photo-text-eval.db), and $0.10 in total (the app's
-// own daily cap); no retries; stops at the first failure. The earlier
-// gpt-4o-mini ledger (hosted-eval.db) is not touched.
+// Plan (PUBLIC Wikimedia Commons fixture only): the plain rice bowl twice —
+// a genuine photo-only request (no notes at all), then with a description
+// stating olive oil stirred in AFTER cooking (extra fat, so adding it on top
+// of plain cooked rice is not a double count).
+// Limits (bounded synthetic verification authority): at most 2 requests and
+// $0.05 IN TOTAL across all runs in its own persistent ledger
+// (runtime/test/vision-eval/photo-text-eval.db); each request is checked
+// against its own worst case before sending, so with gpt-6.1-sol's
+// conservative reservation (~$0.043) it may well stop after one request.
+// No retries; stops at the first failure; the ledger is never reset. The
+// earlier gpt-4o-mini ledger (hosted-eval.db) is not touched.
 //
 //   GT_PHOTO_TEXT_EVAL_CONFIRM=1 GT_VISION_MODEL=gpt-6.1-sol GT_VISION_API_KEY_ENV=OPENAI_API_KEY \
 //     [GT_VISION_API_KEY_DOTENV=/abs/path/.env] node test/live/photo-text-eval.js
@@ -22,10 +26,10 @@ import { fileURLToPath } from 'node:url';
 import { FIXTURES, runDirect } from './hosted-eval.js';
 
 export const MODEL = 'gpt-6.1-sol';
-export const LIMITS = { maxRequests: 2, maxUsd: 0.1 };
+export const LIMITS = { maxRequests: 2, maxUsd: 0.05 };
 export const PLAN = [
-  { key: 'egg_fries' },
-  { key: 'egg_fries', description: 'Fried egg and salted fries; both fried in about 1 tbsp of sunflower oil.' },
+  { key: 'rice', context: {} },
+  { key: 'rice', context: { description: 'Plain boiled white rice with about 2 tbsp (28 g) of olive oil stirred in after cooking.' } },
 ];
 
 export function preflight(env = process.env, dir = FIXTURES) {
@@ -37,7 +41,7 @@ export function preflight(env = process.env, dir = FIXTURES) {
   if (!Object.hasOwn(env, keyEnv) && !path.isAbsolute(env.GT_VISION_API_KEY_DOTENV || '')) {
     return 'Refusing: the key variable is not set and no GT_VISION_API_KEY_DOTENV reference is given.';
   }
-  if (!fs.existsSync(path.join(dir, 'egg_fries.jpg'))) return 'Refusing: public fixture missing. Run node scripts/fetch-eval-photos.js first.';
+  if (!fs.existsSync(path.join(dir, 'rice.jpg'))) return 'Refusing: public fixture missing. Run node scripts/fetch-eval-photos.js first.';
   return null;
 }
 

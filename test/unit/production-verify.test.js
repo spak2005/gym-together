@@ -137,31 +137,30 @@ test('stops at the first failure; refuses before any request when the hosted pro
   }
 });
 
-test('release model: each request counted at its own gpt-6.1-sol worst case; the $0.05 default is not raised silently; the description case is sent as notes', async () => {
+test('release model at the fixed $0.05 total: a genuine photo-only first request (no notes block), then a clear stop; no override exists', async () => {
   const w = await workspace();
   const dir = testDir();
   const env = { ...ENV, GT_VISION_MODEL: 'gpt-6.1-sol', GT_VISION_LABEL: 'OpenAI gpt-6.1-sol', GT_VISION_DAILY_BUDGET_USD: '0.10' };
   const fake = provider('gpt-6.1-sol');
-  // Three rows recorded before this round (gpt-4o-mini, no stored worst case).
+  // Three rows recorded before (gpt-4o-mini, no stored worst case: counted at 1710 each).
   const l = openLedger(w.dbFile);
   for (let i = 0; i < 3; i++) l.prepare("INSERT INTO verify_requests (at, origin, case_key, outcome) VALUES ('2026-10-11', 'x', 'legacy', 'ok')").run();
   l.close();
   const app = await boot(path.join(dir, 'a.sqlite'), fake, dir, env);
   try {
-    const worst = requestWorstMicro('gpt-6.1-sol', { description: '', portion: 'one fried egg (about 46 g) and about 120 g of fries' });
-    assert.ok(worst > 40_000 && worst < 50_000, String(worst));
-    const refused = await runVerify({ origin: app.srv.origin, ...w, model: 'gpt-6.1-sol', max: 2, pollMs: 20, log: quiet });
-    assert.equal(fake.calls, 0);
-    assert.match(refused.stopped, /limit reached: 3\/6 .* of \$0\.05/);
-    // With an explicit $0.10 the two release cases fit: photo only, then photo + description.
-    const r = await runVerify({ origin: app.srv.origin, ...w, model: 'gpt-6.1-sol', maxUsd: 0.1, max: 2, pollMs: 20, log: quiet });
-    assert.equal(r.stopped, null, r.stopped);
-    assert.equal(fake.calls, 2);
-    assert.deepEqual(r.rows.map((x) => [x.case, x.description, x.model]), [['egg_fries', null, 'gpt-6.1-sol'], ['egg_fries', PLAN[1].description, 'gpt-6.1-sol']]);
-    assert.match(fake.notes[1], /<person_notes>\{"description":"Fried egg and salted fries; both fried in about 1 tbsp of sunflower oil\.","portion":/);
+    const photoOnly = requestWorstMicro('gpt-6.1-sol', {});
+    assert.ok(photoOnly > 40_000 && 3 * 1710 + photoOnly <= 50_000, String(photoOnly));
+    assert.deepEqual(PLAN[0], { key: 'egg_fries', notes: {} });
+    assert.match(PLAN[1].notes.description, /olive oil stirred in after cooking/);
+    const r = await runVerify({ origin: app.srv.origin, ...w, model: 'gpt-6.1-sol', max: 2, pollMs: 20, log: quiet });
+    assert.equal(fake.calls, 1);
+    assert.equal(fake.notes[0], 'Estimate this meal from the photo. The person added no notes.', 'genuine photo-only');
+    assert.deepEqual([r.rows[0].case, r.rows[0].notes, r.rows[0].model], ['egg_fries', {}, 'gpt-6.1-sol']);
+    assert.match(r.stopped, /limit reached: 4\/6 verification requests, \$0\.04\d+ counted; the next needs up to \$0\.04\d+ of \$0\.05/);
     const rows = openLedger(w.dbFile).prepare('SELECT case_key, worst_micro FROM verify_requests ORDER BY id').all().map((x) => ({ ...x }));
-    assert.deepEqual(rows.slice(3).map((x) => x.case_key), ['egg_fries', 'egg_fries+text']);
-    assert.ok(rows.slice(3).every((x) => x.worst_micro > 40_000));
+    assert.deepEqual(rows.slice(3), [{ case_key: 'egg_fries', worst_micro: photoOnly }]);
+    // The command line has no way to raise the total.
+    assert.doesNotMatch(fs.readFileSync(new URL('../live/production-verify.js', import.meta.url), 'utf8'), /GT_VERIFY_MAX_USD/);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

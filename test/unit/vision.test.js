@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
-import { createVision, validateEstimate, VisionError, ESTIMATE_SCHEMA } from '../../server/vision.js';
+import { createVision, validateEstimate, VisionError, ESTIMATE_SCHEMA, SYSTEM_PROMPT } from '../../server/vision.js';
 import { FOODS, findFood } from '../../server/foods.js';
 
 const cfg = (vision) => ({ vision: { provider: 'openai-compatible', baseUrl: 'https://vision.invalid/v1', model: 'test-model', apiKeyFile: '', timeoutMs: 200, label: '', ...vision } });
@@ -256,4 +256,48 @@ test('cancellation: a queued job never reaches the provider; a running one is ab
   await assert.rejects(p2, (e) => e instanceof VisionError && e.code === 'cancelled');
   assert.equal(started, 1, 'the queued job never called the provider');
   assert.equal(v.status().available, true, 'cancellation does not mark the provider unhealthy');
+});
+
+// Round 17 review repairs: recipe qualifiers and fat counted once.
+const r17 = (items, notes = {}) => validateEstimate({ visible: 'x', is_food: true, added_fat_or_sauce_likely: false, assumptions: [], items }, notes);
+const r17item = (o) => ({ count: 0, grams_from_person: true, kcal_per_100g: 150, protein_per_100g: 5, carbs_per_100g: 20, fat_role: 'not_fat', ...o });
+
+test('regression: "jollof rice" and "rice with chicken" never use plain white rice; known foods and old guards still work', () => {
+  for (const [name, k100] of [['jollof rice', 180], ['rice with chicken', 170]]) {
+    const e = r17([r17item({ name, match: 'white_rice', grams: 300, kcal_per_100g: k100 })], { portion: 'about 300 g' });
+    assert.deepEqual([e.status, e.items[0].basis, e.items[0].kcal], ['ok', 'model', 3 * k100], name);
+    assert.ok(e.notes.some((n) => n.startsWith(`${name}: the reference for plain white rice, cooked was not used`)), name);
+  }
+  // Supported foods with size/serving words still use their reference.
+  for (const [name, match, fdc] of [['white rice', 'white_rice', 'fdc:168878'], ['medium banana', 'banana', 'fdc:173944'], ['2 large fried eggs', 'fried_egg', 'fdc:173423'], ['spaghetti bolognese', 'spaghetti_meat_sauce', 'fdc:172089']]) {
+    assert.equal(r17([r17item({ name, match, grams: 100 })], { portion: '100 g' }).items[0].basis, fdc, name);
+  }
+  // A wrongly keyed simple food falls back to its exact alias (never to the wrong key); pure fats only by exact name.
+  assert.equal(r17([r17item({ name: 'grilled zucchini', match: 'ground_beef', grams: 100 })], { portion: '100 g' }).items[0].basis, 'fdc:169292');
+  const bc = r17([r17item({ name: 'butter chicken', match: 'butter', grams: 300, kcal_per_100g: 160 })], { portion: '300 g' });
+  assert.deepEqual([bc.items[0].basis, bc.items[0].kcal], ['model', 480]);
+  // A prepared variant keeps its specific disclosure.
+  const fr = r17([r17item({ name: 'fried rice', match: 'white_rice', grams: 200, kcal_per_100g: 170 })], { portion: '200 g' });
+  assert.ok(fr.notes.some((n) => /fried rice: the reference for plain white rice, cooked was not used \(fried adds/.test(n)));
+});
+
+test('fat is counted once: cooking oil not again on top of fried values, extra oil after cooking added, unclear disclosed; photo-only fried food unchanged', () => {
+  const egg = r17item({ name: 'fried egg', match: 'fried_egg', grams: 46 });
+  const oil = (fat_role) => r17item({ name: 'sunflower oil', match: 'cooking_oil', grams: 14, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role });
+  const base = r17([egg], {});
+  assert.equal(base.kcal, 90, 'photo only: the USDA fried-egg row (which includes frying fat)');
+  assert.equal(r17([egg, oil('cooking_fat')], { description: 'fried in 1 tbsp oil' }).kcal, 90);
+  assert.equal(r17([egg, oil('unclear')], { description: '1 tbsp oil' }).kcal, 90);
+  assert.equal(r17([egg, { ...oil('x'), fat_role: undefined }], { description: '1 tbsp oil' }).kcal, 90, 'older answers without fat_role: unclear');
+  assert.equal(r17([egg, oil('added_after_cooking')], { description: 'plus 1 tbsp oil drizzled on top' }).kcal, 214, '90 + 14 g × 884/100 g');
+  // An unreferenced dish named as fried is treated the same way.
+  const fish = r17item({ name: 'fried fish', match: 'other', grams: 150, kcal_per_100g: 230, protein_per_100g: 18, carbs_per_100g: 8 });
+  assert.equal(r17([fish, oil('cooking_fat')], { description: 'fried in oil' }).kcal, 345);
+  // Plain food + the oil it was cooked in: counted once, as its own item.
+  const rice = r17item({ name: 'boiled white rice', match: 'white_rice', grams: 200, kcal_per_100g: 130 });
+  assert.equal(r17([rice, oil('cooking_fat')], { description: 'cooked in 1 tbsp oil' }).kcal, 384);
+  // The rules the model is given say the same.
+  assert.match(SYSTEM_PROMPT, /Oil, butter or other fat: count it exactly once\./);
+  assert.match(SYSTEM_PROMPT, /if you list that food as prepared with it \(e\.g\. "fried egg"\), its values already include that fat, so do NOT list the fat again/);
+  assert.match(SYSTEM_PROMPT, /"added_after_cooking"/);
 });

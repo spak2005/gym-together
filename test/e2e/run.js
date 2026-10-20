@@ -583,12 +583,14 @@ try {
     const notes = m ? JSON.parse(m[1]) : {};
     await new Promise((r) => setTimeout(r, 400));
     const items = [
-      { name: 'fried egg', match: 'fried_egg', count: 1, grams: 46, grams_from_person: false, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1 },
-      { name: 'french fries', match: 'french_fries', count: 0, grams: 120, grams_from_person: false, kcal_per_100g: 312, protein_per_100g: 3, carbs_per_100g: 41 },
+      { name: 'fried egg', match: 'fried_egg', count: 1, grams: 46, grams_from_person: false, kcal_per_100g: 196, protein_per_100g: 14, carbs_per_100g: 1, fat_role: 'not_fat' },
+      { name: 'french fries', match: 'french_fries', count: 0, grams: 120, grams_from_person: false, kcal_per_100g: 312, protein_per_100g: 3, carbs_per_100g: 41, fat_role: 'not_fat' },
     ];
-    if (/oil/i.test(notes.description || '')) items.push({ name: 'sunflower oil', match: 'cooking_oil', count: 0, grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0 });
+    const d = notes.description || '';
+    const role = /after cooking|drizzl|on top|extra/i.test(d) ? 'added_after_cooking' : /fried in|cooked in|saut/i.test(d) ? 'cooking_fat' : 'unclear';
+    if (/oil/i.test(d)) items.push({ name: 'sunflower oil', match: 'cooking_oil', count: 0, grams: 14, grams_from_person: true, kcal_per_100g: 884, protein_per_100g: 0, carbs_per_100g: 0, fat_role: role });
     const content = { visible: 'a fried egg with fries on a plate', is_food: true, added_fat_or_sauce_likely: !notes.description, items,
-      assumptions: notes.description ? ['oil amount taken from your description'] : ['portion judged from plate size', 'cooking fat not visible'] };
+      assumptions: notes.description ? ['extra oil amount taken from your description'] : ['portion judged from plate size', 'cooking fat not visible'] };
     return new Response(JSON.stringify({ model: 'gpt-6.1-sol', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(content) } }],
       usage: { prompt_tokens: 2400, completion_tokens: 900 } }), { status: 200 });
   };
@@ -627,16 +629,17 @@ try {
       assert.ok(photoOnly > 0);
       assert.match(await p.locator('.estimate').innerText(), /Estimated by gpt-6\.1-sol .*from your photo;/s);
       // Adding a description marks the shown estimate as stale until re-estimated.
-      await describe.fill('Fried egg and fries, both fried in about 1 tbsp of sunflower oil.');
+      // Explicitly EXTRA oil after cooking (the fried references already include frying fat).
+      await describe.fill('Fried egg and fries, plus about 1 tbsp of sunflower oil drizzled on top after cooking.');
       await p.getByText('You changed your notes since this estimate.').waitFor();
       await p.getByRole('button', { name: 'Estimate again' }).click();
       await p.locator('.est-items strong', { hasText: 'sunflower oil' }).waitFor();
       await p.getByText('You changed your notes since this estimate.').waitFor({ state: 'hidden' });
       const withText = Number(await p.getByLabel('Calories').inputValue());
-      assert.equal(withText - photoOnly, 124, 'the stated tablespoon of oil: 14 g × 884 kcal/100 g (USDA)');
+      assert.equal(withText - photoOnly, 124, 'the extra tablespoon of oil added after cooking: 14 g × 884 kcal/100 g (USDA)');
       const card = await p.locator('.estimate').innerText();
       assert.match(card, /photo and description/);
-      assert.match(card, /oil amount taken from your description/);
+      assert.match(card, /extra oil amount taken from your description/);
       assert.match(card, /can’t measure amounts or hidden oil/);
       await noOverflow(p);
       await p.locator('.estimate').scrollIntoViewIfNeeded();
@@ -649,8 +652,8 @@ try {
       await p.waitForURL(/#\/today/);
       const meal = await p.evaluate(async () => (await (await fetch('/api/day')).json()).meals[0]);
       assert.deepEqual([meal.kcal, meal.carbsG, meal.source, meal.estimate.model, meal.estimate.basedOn.description],
-        [withText - 30, 52, 'photo_estimate', 'gpt-6.1-sol', 'Fried egg and fries, both fried in about 1 tbsp of sunflower oil.']);
-      return `photo only ${photoOnly} kcal → with description ${withText} kcal; logged edited ${withText - 30} kcal / 52 g carbs; ${a11y}`;
+        [withText - 30, 52, 'photo_estimate', 'gpt-6.1-sol', 'Fried egg and fries, plus about 1 tbsp of sunflower oil drizzled on top after cooking.']);
+      return `photo only ${photoOnly} kcal → with extra oil after cooking ${withText} kcal; logged edited ${withText - 30} kcal / 52 g carbs; ${a11y}`;
     });
 
     await check('Photo + description at 360 px: a 500-character description fits, is kept while estimating, no overflow', async () => {
@@ -673,6 +676,27 @@ try {
       await shot(p, '360-log-photo-text');
       await p.getByRole('button', { name: 'Discard' }).click();
       return 'ok';
+    });
+    await check('Older backend still running (drafts without description support): the box is not offered, so typed text can’t be silently ignored', async () => {
+      const p = T.page;
+      await p.setViewportSize({ width: 390, height: 844 });
+      await p.goto(pt.origin + '/#/today');
+      await p.goto(pt.origin + '/#/log');
+      await p.getByRole('button', { name: 'Choose photo' }).waitFor();
+      // Simulate the pre-round-16 server: its draft context has no description field.
+      await p.route('**/api/drafts', async (route) => {
+        const res = await route.fetch();
+        const j = await res.json();
+        if (j?.draft?.context) delete j.draft.context.description;
+        await route.fulfill({ response: res, json: j });
+      });
+      const [chooser] = await Promise.all([p.waitForEvent('filechooser'), p.getByRole('button', { name: 'Choose photo' }).click()]);
+      await chooser.setFiles(mealFile);
+      await p.getByRole('button', { name: 'Estimate from photo', exact: true }).waitFor();
+      assert.equal(await p.getByLabel('Describe the food (optional)').count(), 0);
+      await p.unroute('**/api/drafts');
+      await p.getByRole('button', { name: 'Discard' }).click();
+      return 'description box hidden; photo-only estimate offered';
     });
   } finally {
     await T.ctx.close();

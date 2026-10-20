@@ -131,6 +131,9 @@ export async function render({ root, params, app, isCurrent }) {
     }
     const ctx = draft.context || {};
     notes ??= Object.fromEntries(NOTE_KEYS.map((k) => [k, ctx[k] || '']));
+    // Only a server that reads descriptions returns the field; an older
+    // backend would silently ignore the text, so the box is not offered then.
+    const supportsDescription = Object.hasOwn(ctx, 'description');
     const bind = (el, key) => {
       el.addEventListener('input', () => {
         notes[key] = el.value;
@@ -146,7 +149,7 @@ export async function render({ root, params, app, isCurrent }) {
     describe.value = notes.description;
     const portion = bind(input({ name: 'portion', maxlength: 200, value: notes.portion, placeholder: 'e.g. 2 eggs, about 200 g of rice' }), 'portion');
     const answer = input({ name: 'answer', maxlength: 200 });
-    const goLabel = () => (draft.estimate ? 'Estimate again' : tidy(notes.description) ? 'Estimate from photo and description' : 'Estimate from photo');
+    const goLabel = () => (draft.estimate ? 'Estimate again' : supportsDescription && tidy(notes.description) ? 'Estimate from photo and description' : 'Estimate from photo');
     const staleNote = h('p', { class: 'notice small', role: 'status', hidden: !staleFor(draft.estimate) },
       'You changed your notes since this estimate. Estimate again to use them — or keep these numbers.');
     const status = h('p', { class: 'small muted', role: 'status' }, nextStatus);
@@ -197,7 +200,7 @@ export async function render({ root, params, app, isCurrent }) {
         // open for the whole inference, so proxies can't time it out.
         const res = await api(`/api/drafts/${draft.id}/estimate`, {
           method: 'POST',
-          body: { ...notes, answer: answer.value, async: true },
+          body: { ...notes, ...(supportsDescription ? {} : { description: undefined }), answer: answer.value, async: true },
         });
         if (res.draft.estimateStatus !== 'pending') return showResult(res.draft, before);
         const deadline = Date.now() + 4 * 60_000;
@@ -269,7 +272,7 @@ export async function render({ root, params, app, isCurrent }) {
         : null,
       draft.estimateStatus === 'failed' && draft.estimateError ? h('div', { class: 'form-error' }, draft.estimateError) : null,
       staleNote,
-      field('Describe the food (optional)', describe, { hint: 'Ingredients, cooking oil, sauces, sugar — anything the photo can’t show. A clear photo alone works too.' }),
+      supportsDescription ? field('Describe the food (optional)', describe, { hint: 'Ingredients, how it was cooked, oil or butter (say if it was added after cooking), sauces, sugar — anything the photo can’t show. A clear photo alone works too.' }) : null,
       field('How much did you eat? (optional)', portion, { hint: 'Counts or grams make the estimate far more reliable \u2014 plate size alone can\u2019t tell the amount.' }),
       go,
       stop,

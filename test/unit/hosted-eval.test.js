@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import sharp from 'sharp';
-import { PLAN, MAX_REQUESTS, loopbackProxied, preflight, runDirect, ledgerTotals } from '../live/hosted-eval.js';
+import { PLAN, MAX_REQUESTS, loopbackProxied, preflight, runApi, runDirect, ledgerTotals } from '../live/hosted-eval.js';
 import { openDatabase } from '../../server/db.js';
 import { signUp, startServer } from '../helpers.js';
 
@@ -193,4 +193,17 @@ test('API mode behind a loopback-capturing proxy: recorded as a local transport 
   const db = openDatabase(path.join(dir, 'l.db'));
   assert.deepEqual({ ...ledgerTotals(db) }, { attempts: 0, micro: 0 });
   db.close();
+});
+
+// Round 17: API mode reserves each request's own worst case (regression for a
+// removed helper that would have thrown before the first request).
+test('API mode: each request is checked against its own reservation; a full ledger stops before any request', async () => {
+  const dir = await fixtures();
+  const dbFile = path.join(dir, 'l.db');
+  const db = openDatabase(dbFile);
+  for (let i = 0; i < MAX_REQUESTS; i++) db.prepare("INSERT INTO vision_spend (day, user_id, reserved_micro, status, created_at, updated_at) VALUES ('2026-01-01', 1, 1, 'released', 0, 0)").run();
+  db.close();
+  const s = await runApi({ keyEnv: KEY_VAR, dir, dbFile, log: quiet });
+  assert.equal(s.requestsThisRun, 0);
+  assert.match(s.stopped, /^limit reached: 6\/6 requests, \$0\.000000 of \$0\.05 counted; the next needs up to \$0\.00\d+$/);
 });

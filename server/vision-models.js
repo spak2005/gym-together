@@ -13,9 +13,10 @@
 // OpenAI's documented accounting schemes for an image of at most 512 px
 // (gpt-4o-mini at high detail) — and can be lowered by the operator
 // (GT_VISION_IMAGE_TOKENS_MAX) once the real figure is known.
-// Largest visible answer the round-16 schema allows (6 items, 3 assumptions):
-// about 600 tokens by pre-tokenisation; reasoning tokens come on top.
-export const SCHEMA_OUTPUT_TOKENS = 650;
+// Largest visible answer the schema allows (6 items with fat_role, 3
+// assumptions): about 660 tokens by pre-tokenisation (typical ~280);
+// reasoning tokens come on top.
+export const SCHEMA_OUTPUT_TOKENS = 700;
 
 export const MODEL_PROFILES = {
   'gpt-6.1-sol': {
@@ -26,7 +27,7 @@ export const MODEL_PROFILES = {
     defaultReasoningEffort: 'low',
     // Visible JSON plus reasoning must fit in max_completion_tokens.
     minOutputTokens: 1200,
-    defaultOutputTokens: 2000,
+    defaultOutputTokens: 1600,
     imageTokensMax: { high: 8500, low: 8500 },
   },
   'gpt-4o-mini': {

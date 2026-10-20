@@ -30,18 +30,21 @@ import { resolveHostedModel } from '../../server/vision-models.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const FIXTURES = path.join(ROOT, 'runtime/test/vision-eval');
 export const MAX_TOTAL = 6;
-// The harness's own total. Not raised silently: a gpt-6.1-sol request is
-// counted at about $0.045, so running this for the release model needs an
-// explicit GT_VERIFY_MAX_USD (e.g. 0.10, the app's daily cap) from the operator.
+// The harness's own total: the bounded synthetic verification authority of
+// at most 6 requests and $0.05 across all runs. There is no override; with
+// gpt-6.1-sol's conservative per-request worst case (~$0.043) and the rows
+// already in the ledger it may stop before or after one request, which is
+// the intended conservative outcome.
 export const MAX_USD = 0.05;
 export const LEGACY_ROW_MICRO = 1710; // rows recorded before per-request worst cases (gpt-4o-mini)
 export const MODEL = 'gpt-6.1-sol';
-// The mixed plate first (photo only), then the same plate with a description
-// stating the frying oil, then a simple food and a prepared-food case.
+// The mixed plate as a genuine photo-only request (no notes at all), then
+// plain rice with a description of olive oil stirred in AFTER cooking, then
+// the earlier cases with their stated portions.
 export const PLAN = [
-  { key: 'egg_fries' },
-  { key: 'egg_fries', description: 'Fried egg and salted fries; both fried in about 1 tbsp of sunflower oil.' },
-  { key: 'banana' }, { key: 'chicken_zucchini' }, { key: 'rice' }, { key: 'pizza' },
+  { key: 'egg_fries', notes: {} },
+  { key: 'rice', notes: { description: 'Plain boiled white rice with about 2 tbsp (28 g) of olive oil stirred in after cooking.' } },
+  { key: 'banana' }, { key: 'chicken_zucchini' }, { key: 'pizza' }, { key: 'spaghetti' },
 ];
 
 // Worst case of one request as the server computes it (default profile for
@@ -99,10 +102,11 @@ export async function runVerify({ origin, dir = FIXTURES, dbFile = path.join(FIX
     result.checks.vision = { available: me.available, label: me.label, estimatesLeftBefore: me.estimatesLeftToday ?? null };
     if (!me.available || !(me.label || '').includes(model)) throw Object.assign(new Error(`hosted provider ${model} is not active (label ${me.label})`), { stop: true });
 
-    for (const { key, description = '' } of PLAN) {
+    for (const { key, notes: planned } of PLAN) {
       if (result.requestsThisRun >= max) break;
       const cs = CASES.find((x) => x.key === key);
-      const notes = { description, portion: cs.portion };
+      const notes = planned ?? { portion: cs.portion };
+      const description = notes.description || '';
       const worst = requestWorstMicro(model, notes);
       if (used(ledger) >= MAX_TOTAL || counted(ledger) + worst > maxUsd * 1e6) {
         result.stopped = `limit reached: ${used(ledger)}/${MAX_TOTAL} verification requests, $${(counted(ledger) / 1e6).toFixed(4)} counted; the next needs up to $${(worst / 1e6).toFixed(4)} of $${maxUsd}`;
@@ -132,7 +136,7 @@ export async function runVerify({ origin, dir = FIXTURES, dbFile = path.join(FIX
       ledger.prepare('UPDATE verify_requests SET outcome = ?, ms = ? WHERE id = ?').run(outcome, ms, row);
       const est = d?.estimate;
       const r = {
-        case: key, description: description || null, portion: cs.portion, uploadMs, endToEndMs: ms, polls, outcome, model: est?.model ?? null, uncertainties: est?.uncertainties ?? null, carbsG: est?.carbsG ?? null,
+        case: key, notes, uploadMs, endToEndMs: ms, polls, outcome, model: est?.model ?? null, uncertainties: est?.uncertainties ?? null, carbsG: est?.carbsG ?? null,
         kcal: est?.kcal ?? null, proteinG: est?.proteinG ?? null, question: est?.question ?? null,
         items: (est?.items || []).map((i) => ({ name: i.name, grams: i.grams, basis: i.basis, gramsFrom: i.gramsFrom })),
         error: outcome === 'ok' || outcome === 'needs_clarification' ? null : clean(d?.estimateError || start.body?.error?.code),
@@ -208,9 +212,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     const arg = process.argv.find((a) => a.startsWith('--max='));
     const max = Math.max(1, Math.min(MAX_TOTAL, Number(arg?.slice(6)) || 3));
-    // Explicit operator values only; defaults stay conservative.
-    const maxUsd = Number(process.env.GT_VERIFY_MAX_USD) > 0 ? Number(process.env.GT_VERIFY_MAX_USD) : MAX_USD;
-    out = await runVerify({ origin, max, maxUsd, model: process.env.GT_VERIFY_MODEL || MODEL });
+    // The $0.05 total is fixed (no override); the model label to expect may be set.
+    out = await runVerify({ origin, max, model: process.env.GT_VERIFY_MODEL || MODEL });
   }
   const file = path.join(FIXTURES, `production-verify-${Date.now()}.json`);
   fs.writeFileSync(file, JSON.stringify(out, null, 2));

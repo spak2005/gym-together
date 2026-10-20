@@ -1,6 +1,6 @@
 // Service worker. Caches ONLY the public app shell (network-first so updates
 // arrive promptly). Never caches /api/ responses, photos or any account data.
-const VERSION = 'gt-shell-v4';
+const VERSION = 'gt-shell-v5';
 const SHELL = [
   '/',
   '/index.html',
