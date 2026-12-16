@@ -15,6 +15,7 @@ See today's calorie range, protein and carbs at a glance, and share exactly as m
 [![Front end](https://img.shields.io/badge/front%20end-vanilla%20JS%2C%20no%20build-F7DF1E?logo=javascript&logoColor=black)](public/js)
 [![Runtime deps](https://img.shields.io/badge/runtime%20deps-2-informational)](package.json)
 [![Tests](https://img.shields.io/badge/tests-node%3Atest%20%2B%20Playwright-2EAD33?logo=playwright&logoColor=white)](test)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [Features](#features) ·
 [Architecture](#architecture) ·
@@ -22,7 +23,8 @@ See today's calorie range, protein and carbs at a glance, and share exactly as m
 [Configuration](#configuration) ·
 [Deployment](#deployment) ·
 [Testing](#testing) ·
-[Docs](#documentation)
+[Docs](#documentation) ·
+[License](#license)
 
 <table>
   <tr>
@@ -417,3 +419,7 @@ Results, evidence levels and what is still unverified are recorded in [docs/BUIL
 | [IMPLEMENTATION-BRIEF.md](docs/IMPLEMENTATION-BRIEF.md) | The original build specification |
 | [ACCEPTANCE-CHECKLIST.md](docs/ACCEPTANCE-CHECKLIST.md) | Acceptance criteria used for review |
 | [BUILD-REPORT.md](docs/BUILD-REPORT.md) | What was run, the evidence for it, and what remains unverified |
+
+## License
+
+[MIT](LICENSE)
