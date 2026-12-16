@@ -45,7 +45,7 @@ test('rejects malformed subscription keys', () => {
 });
 
 test('public-address check blocks private, loopback, link-local, CGNAT/tailnet and mapped addresses', () => {
-  for (const ip of ['10.0.0.1', '127.0.0.1', '169.254.169.254', '172.16.5.4', '192.168.1.1', '100.72.129.68', '0.0.0.0', '::1', 'fd7a:115c:a1e0::1', 'fe80::1', '::ffff:127.0.0.1', '224.0.0.1']) {
+  for (const ip of ['10.0.0.1', '127.0.0.1', '169.254.169.254', '172.16.5.4', '192.168.1.1', '100.64.0.1', '0.0.0.0', '::1', 'fd7a:115c:a1e0::1', 'fe80::1', '::ffff:127.0.0.1', '224.0.0.1']) {
     assert.equal(isPublicAddress(ip), false, ip);
   }
   for (const ip of ['142.250.180.10', '17.253.144.10', '2a00:1450:4009:81f::200a']) assert.equal(isPublicAddress(ip), true, ip);
