@@ -2,6 +2,7 @@
   "name": "gym-together",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Private two-person fitness and meal log PWA with consented buddy sharing.",
   "type": "module",
   "engines": {
