@@ -16,6 +16,14 @@ See today's calorie range, protein and carbs at a glance, and share exactly as m
 [![Runtime deps](https://img.shields.io/badge/runtime%20deps-2-informational)](package.json)
 [![Tests](https://img.shields.io/badge/tests-node%3Atest%20%2B%20Playwright-2EAD33?logo=playwright&logoColor=white)](test)
 
+[Features](#features) ·
+[Architecture](#architecture) ·
+[Getting started](#getting-started) ·
+[Configuration](#configuration) ·
+[Deployment](#deployment) ·
+[Testing](#testing) ·
+[Docs](#documentation)
+
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/390-today-buddy.png" width="190" alt="Today: calories, protein and carbs against targets"><br><sub><b>Today</b></sub></td>
@@ -203,6 +211,42 @@ Why the model does not do the maths: an evaluation on public food photos showed 
 
 That is two runtime dependencies (`sharp`, `web-push`) and two dev dependencies (`playwright`, `@axe-core/playwright`).
 
+## Project layout
+
+```text
+gym-together/
+├── server/                 Node API server (no framework)
+│   ├── index.js            entry point: config, listen, graceful shutdown
+│   ├── app.js              HTTP server, session lookup, CSRF checks, routing, rate limits
+│   ├── http.js             router, JSON/multipart parsing, static files, CSP and security headers
+│   ├── config.js           GT_* environment → config, private runtime directories
+│   ├── db.js               node:sqlite schema and migrations
+│   ├── auth.js             scrypt hashing, hashed sessions, rate limiter
+│   ├── routes/             account, meals (drafts, estimates, trends), social (invites, buddies), notify (push)
+│   ├── ledger.js           day totals, goal events and outbox jobs in one transaction
+│   ├── outbox.js           push dispatcher: claim, re-check consent, send, back off
+│   ├── push.js             VAPID keys, push-service allow-list, public-IP-only DNS lookup
+│   ├── nutrition.js        Mifflin–St Jeor targets, protein and carb goals
+│   ├── foods.js            USDA FoodData Central reference table
+│   ├── photos.js           type sniffing and metadata-free re-encoding
+│   ├── vision.js           estimate schema, prompt, validation, local provider
+│   ├── vision-hosted.js    hosted OpenAI provider with spend reservation
+│   ├── vision-models.js    per-model pricing and request profiles
+│   └── vision-budget.js    app-side daily budget and per-person limits
+├── public/                 the PWA, served as-is
+│   ├── index.html, app.css, manifest.webmanifest, sw.js
+│   ├── icons/
+│   └── js/                 app shell, API client, DOM helpers, views/ (log, today, trends, buddy, settings, …)
+├── test/
+│   ├── unit/               pure logic: nutrition, vision validation, budgets, time zones, ops files
+│   ├── api/                real server on an isolated store: auth, meals, buddies, push, origins, proxy
+│   ├── e2e/                Playwright + axe at 360/390/430 px; writes docs/screenshots/
+│   └── live/               opt-in checks and evaluations against a real vision provider
+├── ops/                    systemd unit examples, env templates, quick-tunnel.sh, tls-proxy.js
+├── scripts/                run.sh launcher, Vercel bundle builder, icon generator, eval photo fetcher
+└── docs/                   method, evaluation, deployment and build notes
+```
+
 ## Getting started
 
 **Requirements:** Node.js **24 or newer** (it uses the built-in `node:sqlite`). Nothing else is needed for manual logging. Everything installs inside the project folder.
@@ -358,3 +402,22 @@ Results, evidence levels and what is still unverified are recorded in [docs/BUIL
 - **HEIC** is not decoded on the server. Browsers that can convert it (iOS Safari) do so before upload; others get a clear message to pick another photo or log without one.
 - **Push** delivery has been verified at the server level with a mock transport, not end to end on a phone.
 - **Targets are estimates for healthy adults**, not medical advice, and are not suitable during pregnancy, while breastfeeding, or with conditions that need prescribed nutrition.
+
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [INSTALL.md](docs/INSTALL.md) | Getting started on a phone: account, setup, installing the PWA, notifications |
+| [NUTRITION-METHOD.md](docs/NUTRITION-METHOD.md) | Resting energy, activity, protein and calorie range, with sources |
+| [CARBOHYDRATE-GOAL.md](docs/CARBOHYDRATE-GOAL.md) | The daily carb goal, unknown-carb handling and edge cases |
+| [VISION-EVALUATION.md](docs/VISION-EVALUATION.md) | How the local Qwen3-VL 2B model was evaluated and why it only identifies food |
+| [PHOTO-TEXT-ESTIMATION.md](docs/PHOTO-TEXT-ESTIMATION.md) | Photo + description estimates: prompt safety, itemised method, fat handling |
+| [HOSTED-VISION.md](docs/HOSTED-VISION.md) | The hosted provider: budget, spend reservation, release and rollback |
+| [PHOTO-ESTIMATION-REPAIR.md](docs/PHOTO-ESTIMATION-REPAIR.md) | Incident write-up: slow estimates and a late-result crash, fixed with cancellation and polling |
+| [PHOTO-TEXT-RELEASE.md](docs/PHOTO-TEXT-RELEASE.md) | Photo + description release notes and verification status |
+| [DEPLOYMENT.md](docs/DEPLOYMENT.md) | Vercel front end with the VPS backend, per-deploy checklist |
+| [STABLE-BACKEND.md](docs/STABLE-BACKEND.md) | The prepared HTTPS proxy for a stable backend address |
+| [VPS-PREFLIGHT.md](docs/VPS-PREFLIGHT.md) | Server inspection before the build |
+| [IMPLEMENTATION-BRIEF.md](docs/IMPLEMENTATION-BRIEF.md) | The original build specification |
+| [ACCEPTANCE-CHECKLIST.md](docs/ACCEPTANCE-CHECKLIST.md) | Acceptance criteria used for review |
+| [BUILD-REPORT.md](docs/BUILD-REPORT.md) | What was run, the evidence for it, and what remains unverified |
