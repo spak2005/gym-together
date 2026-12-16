@@ -75,6 +75,134 @@ See today's calorie range, protein and carbs at a glance, and share exactly as m
 - Installable PWA (Android, and iOS 16.4+ from the Home Screen), light and dark themes, offline banner.
 - The service worker caches only the public app shell, never API responses or photos.
 
+## Architecture
+
+One small Node process does everything: it serves the static app, exposes a JSON API, stores data in SQLite and photos on disk, and runs a push outbox dispatcher in the background. Photo estimates are delegated to a pluggable vision provider, by default a small model running on the same machine over loopback.
+
+### System overview
+
+```mermaid
+flowchart LR
+    subgraph phone["Phone"]
+        ui["PWA<br/>vanilla JS views, hash router"]
+        sw["Service worker<br/>app shell only"]
+    end
+
+    subgraph edge["Public HTTPS (optional)"]
+        vercel["Vercel static site<br/>/api/* rewrite, no-store"]
+        tunnel["Cloudflare quick tunnel"]
+    end
+
+    subgraph vps["Single Ubuntu VPS, systemd user units"]
+        app["Node 24 app server<br/>127.0.0.1:3017"]
+        outbox["Push outbox dispatcher<br/>in-process"]
+        db[("SQLite<br/>node:sqlite, WAL")]
+        photos[["runtime/photos<br/>re-encoded JPEGs"]]
+        llm["llama.cpp llama-server<br/>Qwen3-VL-2B-Instruct Q4_K_M<br/>127.0.0.1:3018"]
+    end
+
+    openai["OpenAI API<br/>hosted vision, optional"]
+    push["Web Push services<br/>FCM, Mozilla, Apple, WNS"]
+
+    ui -->|HTTPS| vercel
+    vercel -->|/api/*| tunnel
+    tunnel --> app
+    app --> db
+    app --> photos
+    app -->|loopback, JSON schema| llm
+    app -.->|GT_VISION_PROVIDER=openai| openai
+    app --- outbox
+    outbox -->|VAPID| push
+    push -.-> sw
+```
+
+- **Loopback only.** The app and the vision server bind to `127.0.0.1`. Public traffic arrives through a tunnel (or the prepared TLS proxy), never a directly exposed port.
+- **The VPS is the only durable store.** Vercel serves static files and proxies `/api/*`; it runs no app code and holds no data. Running the Node server on its own (`npm start`) serves the same app and API from one origin with no Vercel at all.
+- **Private state lives in `runtime/`** (mode 700, git-ignored, never served): the SQLite database, photos and the generated VAPID key pair.
+
+### From photo to logged meal
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor P as Person
+    participant B as Browser
+    participant S as App server
+    participant V as Vision provider
+    participant D as SQLite
+
+    P->>B: Tap "Photograph food"
+    B->>B: Orient, downscale to 1600 px, re-encode JPEG
+    B->>S: POST /api/drafts (multipart photo)
+    S->>S: Sniff type, strip metadata, re-encode with sharp
+    S->>D: Store photo and open a draft (48 h TTL)
+    S-->>B: 201 draft
+    P->>B: Optional description, tap "Estimate"
+    B->>S: POST /api/drafts/:id/estimate (async)
+    S-->>B: 202 accepted
+    S->>V: Image + notes as a JSON data block, json_schema output
+    V-->>S: Items with food match, count, grams, per-100 g values
+    S->>S: validateEstimate: USDA reference x amount, else flagged model value
+    S->>D: Save estimate on the draft
+    loop Until done or "Stop waiting"
+        B->>S: GET /api/drafts/:id
+    end
+    S-->>B: Itemised card with sources and range
+    P->>B: Correct fields, tap "Log meal"
+    B->>S: POST /api/meals with request ID
+    S->>D: One transaction: meal, goal events, outbox jobs
+    S-->>B: Logged
+```
+
+The person's description is treated as **data, never instructions**: it is normalised and length-limited on the server, sent to the model only as an escaped JSON object inside `<person_notes>`, and the model's answer is re-validated against the schema and sanity limits before anything is shown.
+
+### Buddy milestones
+
+```mermaid
+flowchart LR
+    meal["Meal logged,<br/>edited or deleted"] --> tx["Ledger transaction<br/>re-evaluates day goals"]
+    tx --> ev["goal_events"]
+    tx --> job["outbox job<br/>due after 20 s grace"]
+    job --> claim["Dispatcher claims job<br/>atomically"]
+    claim --> check{"Still valid?<br/>link, sharing, opt-in,<br/>mute, goal still met"}
+    check -->|yes| send["Web Push via VAPID<br/>name + milestone only"]
+    check -->|quiet hours| defer["Deferred to the end<br/>of quiet hours"]
+    defer --> claim
+    check -->|no| drop["Cancelled, or expired<br/>if stale"]
+    send -->|transient failure| retry["Bounded backoff,<br/>max 5 attempts"]
+    retry --> claim
+```
+
+A meal, its goal event and its push jobs commit or roll back together. Every consent and validity rule is checked again just before sending, so unlinking, muting, turning sharing off or an undo inside the grace period stops a notification that was already queued, and quiet hours delay it rather than drop it (unless it would arrive stale).
+
+### Vision providers
+
+| `GT_VISION_PROVIDER` | What runs | Notes |
+|---|---|---|
+| `disabled` (default) | Nothing | Manual entry only; the photo is kept with the meal. |
+| `openai-compatible` | Any OpenAI-style `/chat/completions` endpoint, e.g. the bundled llama.cpp setup with Qwen3-VL 2B on loopback | Image sent at 768 px max, one request at a time with a short queue, key read from a file. |
+| `openai` | OpenAI hosted models with strict structured output (profiles for `gpt-6.1-sol` and `gpt-4o-mini`) | Off unless an app budget is set. Each request reserves its worst-case cost first; per-person daily limits; the returned model name must match; no retries; pauses on auth or no-credit errors. |
+
+Why the model does not do the maths: an evaluation on public food photos showed the small local model recognised simple foods well but its own calorie numbers were unreliable, so it was narrowed to identification and amounts. See [docs/VISION-EVALUATION.md](docs/VISION-EVALUATION.md).
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Runtime | Node.js 24, ES modules, built-in `node:http` server and router |
+| Storage | SQLite through the built-in `node:sqlite` (`STRICT` tables, WAL, foreign keys, versioned migrations); photos as files |
+| Front end | Plain HTML, CSS and ES modules, hash router, no framework, no build step, no CDN or external assets |
+| PWA | Web App Manifest, service worker (network-first app shell), Web Push |
+| Images | [`sharp`](https://sharp.pixelplumbing.com/) for decoding, orientation and metadata-free re-encoding |
+| Push | [`web-push`](https://github.com/web-push-libs/web-push) with VAPID keys generated on first start |
+| Vision | llama.cpp `llama-server` + Qwen3-VL-2B-Instruct (GGUF, CPU), or a hosted OpenAI model |
+| Nutrition data | USDA FoodData Central, SR Legacy 2018-04 (public domain, `fdcId` cited per food) |
+| Security | scrypt password hashing, hashed opaque sessions, strict CSP, same-origin write checks, rate limits |
+| Testing | `node:test` for unit and API suites, Playwright Chromium + axe-core for end-to-end and accessibility |
+| Ops | systemd user units, Cloudflare quick tunnel, optional Node TLS proxy, static Vercel bundle |
+
+That is two runtime dependencies (`sharp`, `web-push`) and two dev dependencies (`playwright`, `@axe-core/playwright`).
+
 ## Getting started
 
 **Requirements:** Node.js **24 or newer** (it uses the built-in `node:sqlite`). Nothing else is needed for manual logging. Everything installs inside the project folder.
