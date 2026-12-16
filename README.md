@@ -90,7 +90,7 @@ One small Node process does everything: it serves the static app, exposes a JSON
 ### System overview
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph phone["Phone"]
         ui["PWA<br/>vanilla JS views, hash router"]
         sw["Service worker<br/>app shell only"]
@@ -167,7 +167,7 @@ The person's description is treated as **data, never instructions**: it is norma
 ### Buddy milestones
 
 ```mermaid
-flowchart LR
+flowchart TB
     meal["Meal logged,<br/>edited or deleted"] --> tx["Ledger transaction<br/>re-evaluates day goals"]
     tx --> ev["goal_events"]
     tx --> job["outbox job<br/>due after 20 s grace"]
