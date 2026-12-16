@@ -169,7 +169,7 @@ The person's description is treated as **data, never instructions**: it is norma
 ```mermaid
 flowchart TB
     meal["Meal logged, edited or deleted"] --> tx["One ledger transaction:<br/>re-evaluate day goals,<br/>write goal_events and outbox jobs"]
-    tx -->|after a 20 s grace period| check{"Dispatcher claims the job,<br/>re-checks link, sharing,<br/>opt-in, mute, goal"}
+    tx -->|after a 20 s grace period| check["Dispatcher claims the job,<br/>re-checks link, sharing,<br/>opt-in, mute, goal"]
     check -->|still valid| send["Web Push via VAPID<br/>name + milestone only"]
     check -->|quiet hours| defer["Deferred to the end<br/>of quiet hours"]
     check -->|no longer valid| drop["Cancelled, or<br/>expired if stale"]
