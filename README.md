@@ -248,6 +248,81 @@ GT_VISION_API_KEY_FILE=runtime/vision/api-key
 
 On a 2-core CPU budget an estimate takes roughly 35–80 seconds. For the hosted provider see [docs/HOSTED-VISION.md](docs/HOSTED-VISION.md) and [`ops/hosted-vision.env.example`](ops/hosted-vision.env.example).
 
+## Configuration
+
+All settings are optional environment variables. Templates: [`ops/gym-together.env.example`](ops/gym-together.env.example) (app and local vision), [`ops/hosted-vision.env.example`](ops/hosted-vision.env.example) (hosted vision) and [`ops/tls-proxy.env.example`](ops/tls-proxy.env.example) (HTTPS proxy). No secret ever goes in these files: keys are referenced by file path or by the *name* of a variable.
+
+<details open>
+<summary><b>Server</b></summary>
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GT_HOST` / `GT_PORT` | `127.0.0.1` / `3017` | Bind address. Keep it on loopback. |
+| `GT_PUBLIC_ORIGIN` | `http://<host>:<port>` | The origin browsers use. An `https://` origin switches to `__Host-` Secure cookies and HSTS, and is the origin accepted for writes. |
+| `GT_ADDITIONAL_PUBLIC_ORIGINS` | none | Comma-separated exact `https://` origins also accepted for writes (e.g. a second front-end deployment). Wildcards or paths stop the app from starting. |
+| `GT_RUNTIME_DIR` | `runtime/` | Database, photos and secrets. |
+| `GT_SESSION_TTL_HOURS` | `720` | Sliding session lifetime. |
+| `GT_MAX_UPLOAD_MB` | `12` | Photo upload limit. |
+| `GT_PUSH_GRACE_SECONDS` | `20` | Delay before a buddy milestone is sent, so an undo can cancel it. |
+| `GT_DISPATCH_INTERVAL_MS` | `5000` | Outbox polling interval. |
+| `GT_VAPID_SUBJECT` | public origin if HTTPS | Contact subject for Web Push. |
+| `GT_TRUST_PROXY` | `0` | Trust `X-Forwarded-For` for rate limiting. Leave off unless the proxy is the only way in. |
+| `GT_ACCESS_LOG` | `0` | `1` logs method, path, status and duration. |
+| `NODE_ENV` | | `production` also forces `GT_VISION_DEBUG_RAW` off. |
+
+</details>
+
+<details>
+<summary><b>Photo estimates</b></summary>
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GT_VISION_PROVIDER` | `disabled` | `disabled`, `openai-compatible` (local server) or `openai` (hosted). |
+| `GT_VISION_BASE_URL` / `GT_VISION_MODEL` | | Provider endpoint and model name or alias. |
+| `GT_VISION_API_KEY_FILE` | | Path to a key file (local provider). |
+| `GT_VISION_API_KEY_ENV` | | Hosted only: the *name* of the variable holding the key. |
+| `GT_VISION_API_KEY_DOTENV` | | Hosted only: an existing private dotenv file from which only that variable is loaded. |
+| `GT_VISION_TIMEOUT_MS` | `45000` | Per-estimate timeout. |
+| `GT_VISION_TYPICAL_SECONDS` / `GT_VISION_LABEL` | | Wait hint and model label shown to people. |
+| `GT_VISION_DAILY_BUDGET_USD` / `GT_VISION_PER_USER_DAILY` | `0` / `20` | Hosted only: app-side daily spend cap (required) and estimates per person per day. |
+| `GT_VISION_MAX_OUTPUT_TOKENS`, `GT_VISION_REASONING_EFFORT`, `GT_VISION_IMAGE_DETAIL`, `GT_VISION_IMAGE_TOKENS_MAX` | model profile | Hosted request shape; unsafe combinations are refused at startup. |
+| `GT_VISION_PRICE_INPUT_PER_M` / `GT_VISION_PRICE_OUTPUT_PER_M` | model profile | USD per million tokens; prices below the documented ones are refused. |
+| `GT_VISION_DEBUG_RAW` | `0` | Store raw model output for evaluation. Ignored in production. |
+
+</details>
+
+<details>
+<summary><b>Scripts and ops</b></summary>
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `GT_ENV_FILE` | `scripts/run.sh` | Settings file to load (default `runtime/gym-together.env`). |
+| `GT_BACKEND_ORIGIN` / `GT_VERCEL_OUT` | `scripts/build-vercel.js` | Backend origin for the `/api/*` rewrite, and an alternative output directory. |
+| `GT_CLOUDFLARED` / `GT_CLOUDFLARED_SHA256` / `GT_TUNNEL_URL_FILE` | `ops/quick-tunnel.sh` | `cloudflared` binary, its expected digest, and where the current tunnel URL is written. |
+| `GT_PROXY_*` | `ops/tls-proxy.js` | Listen address, certificate paths, target port, timeouts and limits for the HTTPS proxy. |
+
+</details>
+
+## Deployment
+
+The reference deployment is a single Ubuntu VPS running three **systemd user units** (examples in [`ops/`](ops)):
+
+| Unit | Runs | Template |
+|---|---|---|
+| `gym-together.service` | The app via `scripts/run.sh`, on `127.0.0.1:3017` | [`gym-together.service.example`](ops/gym-together.service.example) |
+| `gym-together-vision.service` | `llama-server` with Qwen3-VL 2B on `127.0.0.1:3018`: 2 threads, 1 slot, 2048-token context, key from a file | [`gym-together-vision.service.example`](ops/gym-together-vision.service.example) |
+| `gym-together-tunnel.service` | A Cloudflare quick tunnel to the app, digest-checked `cloudflared`, restarted with bounded backoff | [`gym-together-tunnel.service.example`](ops/gym-together-tunnel.service.example) |
+
+Phones reach it over ordinary HTTPS. [`scripts/build-vercel.js`](scripts/build-vercel.js) builds a static bundle (`dist/vercel/`) with the same CSP and security headers and a `no-store` rewrite of `/api/*` to the backend; after deploying it, set `GT_PUBLIC_ORIGIN` to the deployment URL.
+
+```bash
+GT_BACKEND_ORIGIN=https://<backend-origin> node scripts/build-vercel.js
+```
+
+A quick tunnel's hostname changes whenever `cloudflared` restarts, so it suits review, not permanent hosting. A stable alternative is prepared but not activated: [`ops/tls-proxy.js`](ops/tls-proxy.js), a small HTTPS front built on Node built-ins that forwards only `/api/*` to the fixed loopback port and drops client-supplied forwarding headers ([docs/STABLE-BACKEND.md](docs/STABLE-BACKEND.md)).
+
+Full steps, the per-deploy checklist and trade-offs: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 ## Testing
 
 ```bash
