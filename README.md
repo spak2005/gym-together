@@ -1,144 +1,140 @@
+<div align="center">
+
+<img src="public/icons/icon-192.png" width="88" alt="Gym Together icon">
+
 # Gym Together
 
-A quiet, private, mobile-first food log for two friends with different goals. Each person logs meals (by photo or by hand), sees today's calorie **range** and protein target, and can choose exactly what — if anything — their buddy may see. Installable as a PWA, with opt-in buddy milestone notifications.
+**A quiet, camera-first food log for two friends with different goals.**
 
-- One Node 24 process (API + static app + push outbox dispatcher), SQLite via the built-in `node:sqlite`.
-- Plain ES-module front end with no build step, no framework and no external assets or CDNs.
-- Optional, **experimental** photo estimates. A project-local vision model (llama.cpp + Qwen3-VL 2B on loopback) recognises the food; calories and protein come from cited USDA values for 34 common foods, and are otherwise flagged as the model's guess. Manual entry always works. See `docs/VISION-EVALUATION.md`.
+Snap a meal, get an itemised estimate backed by USDA reference values, correct it, log it.
+See today's calorie range, protein and carbs at a glance, and share exactly as much as you choose with one buddy.
 
-## Install
+[![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![SQLite](https://img.shields.io/badge/SQLite-node%3Asqlite-003B57?logo=sqlite&logoColor=white)](https://nodejs.org/api/sqlite.html)
+[![PWA](https://img.shields.io/badge/PWA-installable-5A0FC8?logo=pwa&logoColor=white)](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps)
+[![Front end](https://img.shields.io/badge/front%20end-vanilla%20JS%2C%20no%20build-F7DF1E?logo=javascript&logoColor=black)](public/js)
+[![Runtime deps](https://img.shields.io/badge/runtime%20deps-2-informational)](package.json)
+[![Tests](https://img.shields.io/badge/tests-node%3Atest%20%2B%20Playwright-2EAD33?logo=playwright&logoColor=white)](test)
 
-Requires Node ≥ 24 (built with 24.21.0). Everything installs inside this folder.
+</div>
 
-```bash
-npm ci                     # sharp, web-push (+ dev: playwright, axe)
-# optional, for browser tests only (project-local Chromium):
-PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright npx playwright install chromium
-```
+## Features
 
-## Run
+**Logging that starts with the camera**
+- The app opens on **Log**. The camera opens only when you tap **Photograph food** or **Choose photo**; it never asks for camera permission on its own.
+- Photos are downscaled and re-encoded to JPEG in the browser, then sniffed, auto-rotated and re-encoded again on the server with all metadata (including location) stripped. Originals are never written to disk.
+- **Enter manually** and **Recent** (refill from a past meal) always work, with or without photo estimates.
+- Carbs are optional per meal. A blank value counts as *unknown*, not zero, and the app says so ("at most 270 g left").
+- Meals can be edited, deleted or moved to an earlier day (up to 60 days back). A per-request ID means double taps and retries never log twice.
 
-```bash
-npm start                  # http://127.0.0.1:3017, vision disabled, manual entry only
-```
+**Photo estimates you can check**
+- Add an optional description ("2 fried eggs, cooked in a tablespoon of oil") and tap **Estimate from photo**. The vision model identifies foods and amounts (plus a per-100 g guess for foods outside the reference table) against a fixed JSON schema; the server does all the arithmetic and validation.
+- 40 common foods (eggs, rice, bread, pizza, chicken, fries, beans, plantain, oils, butter, sugar and more) use cited **USDA FoodData Central** values per 100 g, multiplied by your amount or USDA's standard piece weight. Anything else is shown as the model's own guess and labelled as such.
+- The result card lists every item with where its amount came from (*your amount*, *your count × USDA portion*, *your description*, *guessed from photo*), its source tag (`USDA #173944` or *model estimate*), a rough range and the model's own uncertainties.
+- Cooking fat is linked to the food it cooked and counted once. Non-food photos, missing amounts and prepared variants of a tabled food get a short question instead of numbers.
+- Estimates run asynchronously: the browser polls the draft, you can **Stop waiting** at any time, and a late result never overwrites what you typed. Nothing counts until you tap **Log meal**.
 
-For a real deployment, copy the env template and start through the launcher:
+**Targets without the guilt**
+- Optional estimate from age, height, weight and activity (Mifflin–St Jeor × activity level) gives a calorie **range** (±100 kcal) and a protein target (1.6 g/kg). You can edit every number or skip the estimate and type targets you already use.
+- Automatic suggestions never go below max(resting energy, 1200 kcal) and have no deadlines or physique predictions.
+- A daily carb goal is derived from your own calorie and protein targets (30 % of the range midpoint left for fat), or set by hand.
+- Status wording is neutral (*Below / In range / Above*). Reaching a target shows one small note for the day.
 
-```bash
-cp ops/gym-together.env.example runtime/gym-together.env && chmod 600 runtime/gym-together.env
-# edit runtime/gym-together.env (public origin, vision settings)
-scripts/run.sh             # or: npm run start:env
-```
+**Trends**
+- 7- or 28-day calories and protein against each day's own targets. Days with no entries are gaps, not zeros, and are left out of averages.
+- Optional weight log, visible only to you; it never changes targets by itself.
 
-The first start creates `runtime/` (mode 700) with the SQLite database, `photos/`, and `secrets/vapid.json` (push keys, mode 600). A fresh database starts **empty**, with no seed users. The current review deployment now holds controlled synthetic accounts created during acceptance testing. `runtime/` is git-ignored and is never served over HTTP.
+**A buddy, on your terms**
+- Invite with a single-use link that expires after 3 days and can be revoked.
+- Linking shares nothing by default. Each person chooses *daily totals & milestones*, *targets* and *meal details* independently; **Unlink** removes everything for both. Weight is never shared.
+- The buddy card refreshes about every 10 seconds while the app is open and is labelled with *their* local day.
 
-Key settings (all optional; see `ops/gym-together.env.example`). The env file is **sourced by bash**, so quote any value containing spaces, e.g. `GT_VISION_LABEL='on-server Qwen3-VL 2B'`. `GT_ENV_FILE` points `scripts/run.sh` at a different file.
+**Notifications you control**
+- Opt-in Web Push (VAPID) for buddy milestones, with **Mute all**, **Quiet hours** in your own time zone and a **test notification** button.
+- Milestones wait a 20-second grace period so a quick undo cancels them. Notifications held overnight that go stale are dropped, not delivered late.
+- Payloads carry only a display name and the milestone, never numbers or photos.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `GT_HOST` / `GT_PORT` | `127.0.0.1` / `3017` | Bind address (keep loopback) |
-| `GT_PUBLIC_ORIGIN` | `http://127.0.0.1:3017` | URL browsers use. An `https://` origin switches to `__Host-` Secure cookies + HSTS and is the origin accepted for writes |
-| `GT_ADDITIONAL_PUBLIC_ORIGINS` | — | Comma-separated **exact** extra front-end origins also accepted for writes (e.g. a newer review deployment alongside the original). `https://` only, no wildcards or paths; an invalid value stops the app from starting. `GT_PUBLIC_ORIGIN` stays the main origin |
-| `GT_VISION_PROVIDER` | `disabled` | `openai-compatible` to enable photo estimates (local model). `openai` selects the hosted GPT-4o mini adapter, which needs an app budget (`GT_VISION_DAILY_BUDGET_USD`, `GT_VISION_PER_USER_DAILY`) and one key source: a variable name (`GT_VISION_API_KEY_ENV`), optionally loaded from an existing private dotenv file (`GT_VISION_API_KEY_DOTENV`). See [docs/HOSTED-VISION.md](docs/HOSTED-VISION.md) |
-| `GT_VISION_BASE_URL`, `GT_VISION_MODEL`, `GT_VISION_API_KEY_FILE` | — | Provider endpoint (config-owned only), model alias, path to the key file (the key itself never goes in env or git) |
-| `GT_VISION_TIMEOUT_MS` / `GT_VISION_TYPICAL_SECONDS` / `GT_VISION_LABEL` | 45000 / – / model | Timeout, the wait hint shown to users, and the label shown with estimates |
-| `GT_PUSH_GRACE_SECONDS` | 20 | Delay before a buddy milestone is sent, so a quick undo cancels it |
-| `GT_SESSION_TTL_HOURS` | 720 | Session lifetime (sliding) |
-
-### Supervision
-
-Example systemd **user** units are in `ops/`:
-- `gym-together.service.example` (the app, via `scripts/run.sh`);
-- `gym-together-vision.service.example` (the loopback llama.cpp server; 2 threads, 1 slot, key read from a file).
-
-On the review server, the coordinator runs both as user units (`gym-together.service`, `gym-together-vision.service`). The temporary Cloudflare quick tunnel runs as its own supervised user unit, `gym-together-tunnel.service` (`ops/gym-together-tunnel.service.example`, `ops/quick-tunnel.sh`). It restarts on exit with bounded backoff and no longer depends on the shell that started it. **Its trycloudflare.com hostname still changes whenever cloudflared really restarts** (crash, reboot, unit restart); the current one is in `runtime/quick-tunnel-url` and the journal. Health check: `curl -s http://127.0.0.1:3017/api/health` → `{"ok":true}`.
-
-### Public HTTPS: Vercel front end + this server as the backend
-
-The phones use an ordinary HTTPS address; there's no VPN or tailnet.
-- **Vercel** serves the static app and proxies `/api/*` to this server.
-- **This server** keeps the database, photos, push outbox and the vision model. Vercel holds no app database.
-- **Traffic still passes through providers:** every API request goes through Vercel and the Cloudflare tunnel over TLS, including sign-in, meals and photo uploads. That is subject to those providers' infrastructure and logging, so no privacy guarantee is made about it.
-
-```bash
-GT_BACKEND_ORIGIN=https://<backend-https-origin> node scripts/build-vercel.js   # → dist/vercel/
-# deploy dist/vercel as a static project, then on this server:
-#   GT_PUBLIC_ORIGIN=https://<vercel-deployment-url>  in runtime/gym-together.env, restart the app
-```
-
-**Current review deployment** (review only, not permanent hosting): a Vercel preview at `https://my-site-aiesoaie5-israel-s-projects-906521c1.vercel.app/`, with the backend reached through a **temporary** Cloudflare quick tunnel.
-- The tunnel URL changes whenever the tunnel restarts; the bundle then has to be rebuilt and redeployed, and `GT_PUBLIC_ORIGIN` updated.
-- Two things are unresolved: a stable backend address, and a dedicated Vercel project (creating one returned 403).
-
-Details, limits, current evidence and the per-deploy checklist are in `docs/DEPLOYMENT.md`. The user-facing guide is `docs/INSTALL.md`.
-
-## Using the app
-
-1. **Create an account.** Pick a username and a password (10+ characters). No email address is needed.
-2. **Set up** (about a minute, and you can change it later in Settings → Profile & targets):
-   - Enter your name, your goal (gain / lose / maintain), your units and your time zone (detected from the phone).
-   - *Optional estimate:* age, height, current weight, whole-day activity and the formula coefficient (+5 / −161, the two constants of the Mifflin–St Jeor equation). The app shows estimated maintenance and a suggested calorie **range** (±100 kcal) and protein target (1.6 g/kg) with the assumptions behind them. You can edit any number before saving.
-   - *Or skip it* and enter targets you already use. No body measurements are stored in that case.
-   - Automatic suggestions are for healthy adults. They are never set below max(resting energy, 1200 kcal), and there are no deadlines or physique predictions.
-3. **Log food.** After signing in, the app opens on **Log** (also a tab, and the installed app's start screen):
-   - The big **Photograph food** button comes first. The camera opens only when you tap it; the app never asks for camera permission by itself.
-   - Below it is one short form (what, calories, protein) that is the single confirmation. Amount, day and time are folded away under one line.
-   - The same buttons are also on Today.
-   - **Photograph food** (camera) or **Choose photo** (library). The photo is re-encoded in the browser and again on the server, with location and other metadata removed.
-   - If photo estimates are enabled (experimental), say **how much you ate** — a count ("2 eggs", "one slice") or grams ("about 200 g of rice") — then tap **Estimate from photo**. The model recognises the food, but it can't measure amounts from a photo, so without an amount it asks for one. Adding how it was cooked or anything hidden (oil, sauces) helps.
-   - For 34 common foods (fruit, eggs, rice, bread, pizza, chicken, fries, beans and others), calories and protein come from cited **USDA FoodData Central** values × your amount. For a count, it uses USDA's standard piece weight (e.g. a medium banana is 118 g). Anything else is shown as *the model's own guess* and can be well off.
-   - The estimate lists each item with its amount and source and gives a rough range, then fills in the fields for you to correct. Non-food photos, missing amounts, foods it can't judge, prepared versions of a tabled food (breaded, fried, creamy, in sauce…), and one amount that could belong to several foods all get a short question, not numbers. **Enter manually** is always available.
-   - On this server an estimate takes about 35–60 s, sometimes over 2 minutes. You can tap **Stop waiting** at any time.
-   - **Enter manually** works the same way without a photo. **Recent** fills the form from a past meal.
-   - **Describe the food (optional)**: with a photo you can add a short description (ingredients, amounts, cooking oil, sauces, sugar). The estimate uses the photo and the description together; a clear photo alone also works. The card shows each item's amount source, USDA or model values, the model's own uncertainties and which model answered; if you change the description afterwards it tells you to estimate again. See [docs/PHOTO-TEXT-ESTIMATION.md](docs/PHOTO-TEXT-ESTIMATION.md).
-   - **Carbs** are optional per meal. Leave the field blank if you don't know them: the meal then counts as *unknown*, not 0. Photo estimates use USDA reference values where a food matches, otherwise the model's own (flagged) value, or leave carbs unknown.
-   - Nothing counts until you tap **Log meal** and the server confirms it. Double taps and retries never log twice.
-   - Tap any meal to edit or delete it, or to move it to an earlier day.
-4. **Today** shows calories against your range (*Below / In range / Above* — neutral wording, no shaming and no "eat more" race) and protein against your target, plus carbs against a daily carb goal. The goal is worked out from your own calorie and protein targets (30% of the range midpoint left for fat), or is a number you set in Settings. Remaining carbs are exact only when every meal has a carb value; otherwise the app says "at most". See [docs/CARBOHYDRATE-GOAL.md](docs/CARBOHYDRATE-GOAL.md). Reaching the protein target or entering your range from below shows a small, one-time note for that day.
-5. **Trends** shows 7 or 28 days of calories and protein against each day's own targets:
-   - Days with no entries are shown as gaps ("unknown"), not zero, and are left out of averages.
-   - Weight logging is optional and visible only to you. It never changes targets by itself.
-6. **Buddy:**
-   - **Invite:** Settings → Buddies → **Create invite link**, then send it to your buddy yourself. Links work once and expire after 3 days, and you can revoke them.
-   - **Accept:** your buddy opens the link, signs in and taps **Accept invite**.
-   - **Sharing:** linking shares nothing. Each of you chooses *Daily totals & milestones*, *Targets* and *Meal details* separately. Changes apply immediately, and **Unlink** removes everything for both of you. Weight and measurements are never shared.
-   - **Live view:** your buddy's card updates about every 10 seconds while the app is open, labelled with *their* day.
-7. **Notifications** (Settings → Notifications):
-   - Tap **Enable notifications**. The app never asks automatically.
-   - On **iPhone/iPad (iOS 16.4+)**, first add the app to the Home Screen (Safari → Share → Add to Home Screen) and open it from there. On **Android**, install it from Chrome's ⋮ menu.
-   - Turn on **Buddy milestones** to hear when a buddy who shares totals with you reaches a goal.
-   - Use **Mute all** and **Quiet hours** (in your own time zone) to control when they arrive. Notifications held overnight that go stale are dropped rather than delivered late.
-   - **Send a test notification** checks the device.
-   - Signing out removes this device's subscription.
-
-## Privacy and security summary
-
-- Passwords are hashed with scrypt.
-- Sessions are opaque, stored hashed, HttpOnly and SameSite=Lax (Secure/`__Host-` over HTTPS), with expiry and logout.
-- Writes require a custom header plus a same-origin Origin. Sign-in is throttled, and request sizes are bounded.
-- Every query is scoped to the signed-in user or to a currently valid buddy grant. Photos are checked again on every request and are `no-store`.
+**Installable and private by default**
+- Installable PWA (Android, and iOS 16.4+ from the Home Screen), light and dark themes, offline banner.
 - The service worker caches only the public app shell, never API responses or photos.
-- Push endpoints are restricted to known HTTPS push services and resolved only to public IPs. Redirects are never followed. Payloads contain only a display name and the milestone, never numbers or photos.
-- Photo estimates run on this server's own model over loopback; no hosted AI service is used. In the public deployment, photos still travel to this server through Vercel and Cloudflare (TLS), as all API requests do.
 
-## Tests
+## Getting started
+
+**Requirements:** Node.js **24 or newer** (it uses the built-in `node:sqlite`). Nothing else is needed for manual logging. Everything installs inside the project folder.
 
 ```bash
-npm test                                  # unit + API (isolated runtime/test stores, synthetic users, mock push)
-npm run test:e2e                          # browser: two accounts, 360/390/430 px, axe, offline, restart
-GT_E2E_LIVE_VISION=1 npm run test:e2e     # + a real estimate through the local vision server
-npm run test:live-vision                  # API-level live checks: food, non-food, timeout fallback, persistence
-node scripts/fetch-eval-photos.js && node test/live/vision-eval.js   # estimate-quality evaluation (public photos, USDA references)
+git clone https://github.com/spak2005/gym-together.git
+cd gym-together
+npm ci
+npm start
 ```
 
-See `docs/BUILD-REPORT.md` for the actual results and what remains unverified (real push to a phone, a stable public deployment, and estimate usefulness on real meals).
+Open <http://127.0.0.1:3017>, create an account (a username and a password of 10+ characters, no email) and walk through the one-minute setup. Photo estimates are disabled by default, so this runs as a manual food log.
+
+The first start creates `runtime/` (mode 700) with the SQLite database, a `photos/` folder and `secrets/vapid.json` (push keys, mode 600). A fresh database is empty: there are no seed users. Health check:
+
+```bash
+curl -s http://127.0.0.1:3017/api/health   # {"ok":true}
+```
+
+### With a settings file
+
+`scripts/run.sh` (also `npm run start:env`) loads `runtime/gym-together.env` before starting, which is how the supervised service runs:
+
+```bash
+cp ops/gym-together.env.example runtime/gym-together.env
+chmod 600 runtime/gym-together.env
+# edit it: public origin, vision provider
+npm run start:env
+```
+
+The file is sourced by bash, so quote values with spaces (`GT_VISION_LABEL='on-server Qwen3-VL 2B'`). Point `GT_ENV_FILE` at a different file if needed.
+
+### Turning on photo estimates locally
+
+Run any OpenAI-compatible vision server on loopback and point the app at it. The reference setup is llama.cpp's `llama-server` with Qwen3-VL-2B-Instruct (Q4_K_M weights plus the Q8_0 `mmproj` projector); the exact flags are in [`ops/gym-together-vision.service.example`](ops/gym-together-vision.service.example).
+
+```bash
+GT_VISION_PROVIDER=openai-compatible
+GT_VISION_BASE_URL=http://127.0.0.1:3018/v1
+GT_VISION_MODEL=gym-local-vision          # the server's --alias
+GT_VISION_API_KEY_FILE=runtime/vision/api-key
+```
+
+On a 2-core CPU budget an estimate takes roughly 35–80 seconds. For the hosted provider see [docs/HOSTED-VISION.md](docs/HOSTED-VISION.md) and [`ops/hosted-vision.env.example`](ops/hosted-vision.env.example).
+
+## Testing
+
+```bash
+npm test                 # unit + API suites (192 tests)
+```
+
+The API suites start the real server on an isolated `runtime/test` store with synthetic accounts and a mock push transport; nothing touches a real database, push service or model.
+
+| Command | What it covers | Needs |
+|---|---|---|
+| `npm test` | Nutrition maths, estimate validation and regressions, budgets, time zones, auth, sessions, CSRF and origin rules, buddy consent, push outbox, proxy, static headers | Node only |
+| `npm run test:e2e` | Two accounts in headless Chromium at 360, 390 and 430 px: onboarding, logging, estimates, buddy sharing, offline, restart, axe accessibility checks; regenerates `docs/screenshots/` | `PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright npx playwright install chromium` |
+| `GT_E2E_LIVE_VISION=1 npm run test:e2e` | The above plus one real estimate | A running local vision server |
+| `npm run test:live-vision` | Food, non-food, timeout fallback and persistence through the real API | A running local vision server |
+| `node scripts/fetch-eval-photos.js && node test/live/vision-eval.js` | Estimate quality on public Wikimedia Commons photos against USDA references | A running local vision server |
+
+Results, evidence levels and what is still unverified are recorded in [docs/BUILD-REPORT.md](docs/BUILD-REPORT.md).
+
+## Privacy and security
+
+- **Accounts:** passwords hashed with scrypt (N = 2<sup>15</sup>); no email address collected.
+- **Sessions:** random opaque tokens stored only as SHA-256 hashes; `HttpOnly`, `SameSite=Lax`, and `Secure` with the `__Host-` prefix over HTTPS; sliding expiry and logout.
+- **Writes:** every non-GET request needs a custom `X-GT-Request` header, and its `Origin` and `Sec-Fetch-Site` (when sent) must match an exact allow-list. Sign-in, registration, uploads, estimates, invites and test pushes are rate-limited; request bodies are size-bounded.
+- **Isolation:** every query is scoped to the signed-in person or to a currently valid buddy grant. Photos are re-checked on every request and served `private, no-store`.
+- **Headers:** strict Content-Security-Policy (`'self'` only, no inline script), HSTS over HTTPS, and the same headers in the Vercel bundle.
+- **Push:** endpoints are limited to known HTTPS push services, resolved only to public IP addresses, and redirects are never followed.
+- **Model input:** descriptions are normalised, length-limited and passed as escaped data, never as instructions; model output is schema-checked again on the server, and hosted calls run with `store: false`.
+- **What leaves the server:** behind Vercel and a Cloudflare tunnel, all API traffic (including sign-in and photo uploads) passes through those providers over TLS. With the hosted provider enabled, the downscaled photo and description go to OpenAI.
 
 ## Known limitations
 
-- **HEIC:** the server cannot decode HEIC (the prebuilt image library lacks HEVC). The browser converts photos to JPEG before upload. iOS Safari can do this, but browsers that can't decode HEIC get a clear message to pick the photo again, switch the camera to "Most Compatible", or log without a photo. HEIC conversion on a real iPhone has not been verified by the build.
-- **Photo estimates are experimental.** A small 2B model on CPU recognised simple foods well in a public-photo evaluation, but its own calorie numbers were unreliable (within ±25 % on only 3 of 6 reference cases), so they are no longer used for tabled foods.
-  - Results are only sourced when you state an amount and the food is one of the 34 tabled foods. Mixed or local dishes (e.g. jollof rice, egusi) are model guesses until they are added to the table from an authoritative source.
-  - Estimates are slow, run one at a time, and carry no accuracy guarantee.
-  - Details and the provider options are in `docs/VISION-EVALUATION.md`.
-- **Push** has been verified only at the server level (mock transport). Through the public review URL, a headless browser confirmed push is *available* (`PushManager` present), but no real notification has been sent or received on any phone, including iPhone with the app closed.
-- Targets are estimates for healthy adults, not medical advice. They are not suitable during pregnancy, while breastfeeding, or with conditions that need prescribed nutrition.
+- **Photo estimates are experimental.** They are only sourced when you give an amount and the food is in the reference table; mixed or local dishes are model guesses. On a small CPU they are slow and run one at a time.
+- **HEIC** is not decoded on the server. Browsers that can convert it (iOS Safari) do so before upload; others get a clear message to pick another photo or log without one.
+- **Push** delivery has been verified at the server level with a mock transport, not end to end on a phone.
+- **Targets are estimates for healthy adults**, not medical advice, and are not suitable during pregnancy, while breastfeeding, or with conditions that need prescribed nutrition.
