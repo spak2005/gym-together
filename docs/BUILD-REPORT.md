@@ -184,6 +184,6 @@ The first round-3 run of this test, with "about 30 g of sweets", exposed a defec
    - a dedicated Vercel project or production alias (creating a project returned 403; the local CLI is logged out and the Macs are offline);
    - the photo-estimate provider (`docs/VISION-EVALUATION.md` §5);
    - when to invite the second user (held).
-3. **Israel, on a phone** (`docs/INSTALL.md`):
+3. **The owner, on a phone** (`docs/INSTALL.md`):
    - Install from the review URL. Try **Enable notifications → Send a test notification**; it may fail, and no receipt has been shown yet.
    - Photograph a real meal with an amount (items 4.1, 7.5, 7.6, 7.7).
