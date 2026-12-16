@@ -28,8 +28,8 @@
 
 Existing URLs:
 
-- [Camera-first app](https://my-site-5ztrqzz0a-israel-s-projects-906521c1.vercel.app/)
-- [Original installed app](https://my-site-aiesoaie5-israel-s-projects-906521c1.vercel.app/)
+- Camera-first app: a Vercel preview (`https://<review-deployment>.vercel.app/`)
+- Original installed app: a Vercel preview (`https://<review-deployment>.vercel.app/`)
 
 ## Actual model-integration blocker
 

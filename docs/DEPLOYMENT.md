@@ -56,7 +56,7 @@ Build the real bundle **after** running tests, and check the printed destination
 
 | Part | State |
 |---|---|
-| Front end | Vercel **preview** in the existing `my-site` project: `https://my-site-aiesoaie5-israel-s-projects-906521c1.vercel.app/` — no production alias, no project settings changed; deployment protection overridden to public for this preview only |
+| Front end | Vercel **preview** in the existing `my-site` project: `https://<review-deployment>.vercel.app/` — no production alias, no project settings changed; deployment protection overridden to public for this preview only |
 | Backend origin | Cloudflare **quick tunnel** (`*.trycloudflare.com`, no account), supervised by the user unit `gym-together-tunnel.service` (`Restart=always`, 10 s → 5 min backoff, at most 6 starts per 15 min, journal logging). Supervision keeps it running; it does **not** keep the hostname. Every real restart gets a new URL (in `runtime/quick-tunnel-url` and the journal), and the front end's `/api` routing must then be pointed at it. A stable hostname needs a named tunnel with a domain, which is deliberately not set up |
 | App + vision | systemd user units `gym-together.service` and `gym-together-vision.service` on the VPS (loopback 3017 / 3018); data in the private `runtime/` |
 | Data | Controlled **synthetic** test accounts created during acceptance exist. It is not an empty store |

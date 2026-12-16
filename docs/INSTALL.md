@@ -1,6 +1,6 @@
 # Gym Together — getting started (review version)
 
-**Review link:** https://my-site-aiesoaie5-israel-s-projects-906521c1.vercel.app/
+**Review link:** `https://<review-deployment>.vercel.app/`
 
 This is a **review deployment, not permanent hosting**. The address may change, and the app may be briefly unavailable while it's being set up properly. Please don't share the link yet. In particular, don't invite your buddy until you've reviewed it.
 
