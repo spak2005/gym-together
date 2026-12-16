@@ -168,17 +168,13 @@ The person's description is treated as **data, never instructions**: it is norma
 
 ```mermaid
 flowchart TB
-    meal["Meal logged,<br/>edited or deleted"] --> tx["Ledger transaction<br/>re-evaluates day goals"]
-    tx --> ev["goal_events"]
-    tx --> job["outbox job<br/>due after 20 s grace"]
-    job --> claim["Dispatcher claims job<br/>atomically"]
-    claim --> check{"Still valid?<br/>link, sharing, opt-in,<br/>mute, goal still met"}
-    check -->|yes| send["Web Push via VAPID<br/>name + milestone only"]
+    meal["Meal logged, edited or deleted"] --> tx["One ledger transaction:<br/>re-evaluate day goals,<br/>write goal_events and outbox jobs"]
+    tx -->|after a 20 s grace period| check{"Dispatcher claims the job,<br/>re-checks link, sharing,<br/>opt-in, mute, goal"}
+    check -->|still valid| send["Web Push via VAPID<br/>name + milestone only"]
     check -->|quiet hours| defer["Deferred to the end<br/>of quiet hours"]
-    defer --> claim
-    check -->|no| drop["Cancelled, or expired<br/>if stale"]
-    send -->|transient failure| retry["Bounded backoff,<br/>max 5 attempts"]
-    retry --> claim
+    check -->|no longer valid| drop["Cancelled, or<br/>expired if stale"]
+    send -.->|transient failure,<br/>up to 5 attempts| check
+    defer -.-> check
 ```
 
 A meal, its goal event and its push jobs commit or roll back together. Every consent and validity rule is checked again just before sending, so unlinking, muting, turning sharing off or an undo inside the grace period stops a notification that was already queued, and quiet hours delay it rather than drop it (unless it would arrive stale).
