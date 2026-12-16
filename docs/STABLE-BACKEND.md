@@ -9,7 +9,7 @@
 
 ```
 phone ─HTTPS─▶ Vercel review app (static shell) ── /api/* rewrite ──▶
-   https://gym-backend.israelogbonna.com:3019/api/*      (ops/tls-proxy.js, Node built-ins)
+   https://gym-backend.<your-domain>:3019/api/*      (ops/tls-proxy.js, Node built-ins)
         └─▶ http://127.0.0.1:3017  existing app (unchanged: SQLite, photos, outbox, push)
              (vision server stays on 127.0.0.1:3018 and is NOT reachable through the proxy)
 ```
@@ -42,10 +42,10 @@ Local test (`test/api/tls-proxy.test.js`, loopback ephemeral ports, temp self-si
 
 | Name | Type | Value | Lifetime |
 |---|---|---|---|
-| `gym-backend.israelogbonna.com` | A | `203.0.113.10` | permanent while used |
-| `_acme-challenge.gym-backend.israelogbonna.com` | TXT | the value printed by the ACME client at issuance | temporary; delete after issuance (and again at each renewal) |
+| `gym-backend.<your-domain>` | A | `203.0.113.10` | permanent while used |
+| `_acme-challenge.gym-backend.<your-domain>` | TXT | the value printed by the ACME client at issuance | temporary; delete after issuance (and again at each renewal) |
 
-- The root, `www`, wildcard and CAA records of `israelogbonna.com` must **not** change. The coordinator checked that the existing CAA already allows Let's Encrypt and that the hostname is currently absent.
+- The root, `www`, wildcard and CAA records of `<your-domain>` must **not** change. The coordinator checked that the existing CAA already allows Let's Encrypt and that the hostname is currently absent.
 - The domain uses Vercel DNS (`ns1/ns2.vercel-dns.com`), so the records are added in that DNS zone.
 - **Access gate:**
   - **DNS tooling:** the available DNS tooling can inspect and update existing records, but cannot *create* records. The two records above are new, so they need someone with creation access.
@@ -61,10 +61,10 @@ Local test (`test/api/tls-proxy.test.js`, loopback ephemeral ports, temp self-si
 4. **Open TCP 3019** inbound if the cloud firewall or security group blocks it. Its current state is unknown.
 5. **Install** `ops/gym-together-tls-proxy.service.example` as a user unit and start it.
 6. **Verify from outside:**
-   - `curl -sS https://gym-backend.israelogbonna.com:3019/api/health` → `{"ok":true}`;
+   - `curl -sS https://gym-backend.<your-domain>:3019/api/health` → `{"ok":true}`;
    - `/` → 404;
-   - `openssl s_client -connect …:3019 -servername gym-backend.israelogbonna.com` shows the Let's Encrypt chain and TLS ≥ 1.2.
-7. **Point the front end at it:** after `npm test`, run `GT_BACKEND_ORIGIN=https://gym-backend.israelogbonna.com:3019 node scripts/build-vercel.js`, assert the destination in `dist/vercel/vercel.json`, and deploy a preview. Then **verify that Vercel's external rewrite reaches a non-443 port.** If it doesn't, this design needs port 443, which isn't available without sudo, so stop and report.
+   - `openssl s_client -connect …:3019 -servername gym-backend.<your-domain>` shows the Let's Encrypt chain and TLS ≥ 1.2.
+7. **Point the front end at it:** after `npm test`, run `GT_BACKEND_ORIGIN=https://gym-backend.<your-domain>:3019 node scripts/build-vercel.js`, assert the destination in `dist/vercel/vercel.json`, and deploy a preview. Then **verify that Vercel's external rewrite reaches a non-443 port.** If it doesn't, this design needs port 443, which isn't available without sudo, so stop and report.
 8. **Run the public checks** through the new preview. Only then retire the quick tunnel.
 
 **Rollback:** stop and disable the unit, remove the A record. The quick-tunnel preview is unaffected.
